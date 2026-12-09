@@ -162,7 +162,7 @@ VOICE_CTL += ' אפשר לבקש גם קול לפי שם: [[VOICE:מזהה]] ע�
 
 
 const SEARCH_HINT = ' יש לך כלי חיפוש באינטרנט בשם web_search. הפעל אותו אם צריך לחפש באינטרנט או באתר מסוים. אם הוא ביקש אתר מסוים, העבר את שמו בשדה site. אם הוא ביקש משהו שלא מצריך חיפוש ענה מהידע שלך בלי להשתמש בכלי, אחרי החיפוש ענה בקצרה בלי להקריא כתובות אתרים.';
-const FOUND_HINT = ' יש לך גם כלי search_media לחיפוש שירים וקבצי שמע ווידאו שאפשר להאזין להם, וכלי play_found להשמעת אחת התוצאות. אם המשתמש ביקש לחפש או לראות שירים או קבצים להשמעה, הפעל search_media עם שאילתה קצרה. אם המשתמש ביקש לשמוע שיר מסוים בשמו, הפעל search_media עם שם השיר כפי שנאמר, ואם התוצאה הראשונה מתאימה בבירור הפעל מיד play_found עם המספר 1 בלי לשאול. אחרי שקיבלת את התוצאות הקרא אותן בקצרה, כל אחת עם מספר במילים ואחריו השם, ושאל איזו לנגן. כשהמשתמש מבקש לנגן אחת מהן, לפי מספר או לפי שם, הפעל play_found עם המספר, ואז אמור משפט קצר אחד שאתה מנגן עכשיו. אל תקריא כתובות.';
+const FOUND_HINT = ' יש לך גם כלי search_media לחיפוש שירים, קבצי שמע ווידאו וסרטונים מיוטיוב שאפשר להאזין להם, וכלי play_found להשמעת אחת התוצאות. אם המשתמש ביקש לחפש או לראות שירים או קבצים להשמעה, הפעל search_media עם שאילתה קצרה. אם המשתמש ביקש לשמוע שיר מסוים בשמו, הפעל search_media עם שם השיר כפי שנאמר, ואם התוצאה הראשונה מתאימה בבירור הפעל מיד play_found עם המספר 1 בלי לשאול. כשהמשתמש מבקש להשמיע, להפעיל או לשמוע סרטון, תקציר, שיעור או קטע מיוטיוב, השתמש ב-search_media ולא ב-web_search. אחרי שקיבלת את התוצאות הקרא אותן בקצרה, כל אחת עם מספר במילים ואחריו השם, ושאל איזו לנגן. כשהמשתמש מבקש לנגן אחת מהן, לפי מספר או לפי שם, הפעל play_found עם המספר, ואז אמור משפט קצר אחד שאתה מנגן עכשיו. אל תקריא כתובות.';
 // audio or video files from the internet that the caller can ask to play ("נגן את הקובץ"); the owner lists them in MEDIA_FILES: [{"n":"name","u":"https://.../file.mp3"}]
 let MEDIA = [];
 try { MEDIA = JSON.parse(process.env.MEDIA_FILES || '[]'); } catch (e) { MEDIA = []; }
@@ -353,7 +353,8 @@ async function textGen(body, deadline) {
 let grot = 0;
 async function groqSearch(query, site, deadline) {
   let last = 'groq search failed';
-  for (let i = 0; i < GROQ_KEYS.length; i++) {
+  let auto = false;
+  for (let i = 0; i < GROQ_KEYS.length + 1; i++) {
     const gi = grot++ % GROQ_KEYS.length;
     const key = GROQ_KEYS[gi];
     try {
@@ -367,7 +368,7 @@ async function groqSearch(query, site, deadline) {
             { role: 'user', content: site ? 'Look only at the website "' + site + '" (open it directly if you can). Request: ' + (query || 'the current main headlines') : query }
           ],
           tools: [{ type: 'browser_search' }],
-          tool_choice: 'required',
+          tool_choice: auto ? 'auto' : 'required',
           reasoning_effort: 'low',
           max_completion_tokens: 700,
           stream: false
@@ -384,7 +385,7 @@ async function groqSearch(query, site, deadline) {
       }
       last = 'groq ' + r.status + ' ' + (await r.text()).slice(0, 150);
       if (r.status === 401 || r.status === 403 || r.status === 429) noteKey('מפתח Groq ' + (gi + 1), key, last);
-      if (r.status === 400) break;
+      if (r.status === 400) { if (!auto && /tool_use_failed|Tool choice is required/i.test(last)) { auto = true; continue; } break; }
     } catch (e) {
       if (isBudget(e)) throw e;
       last = 'groq ' + (e.name === 'TimeoutError' ? 'timeout' : e.message);
@@ -469,7 +470,7 @@ async function prepareMedia(m, d, dl0, s) {
 // ---------- songs and files found on the web: "search for new songs", then "play number 2" ----------
 const FOUND_SEARCH_DECL = {
   name: 'search_media',
-  description: 'Search the web for songs, audio or video files the user can listen to. Call ONLY when the user asked to find songs or files to listen to. Returns a numbered list of titles.',
+  description: 'Search the web and YouTube for songs, videos, audio or video files the user can listen to. Call ONLY when the user asked to find songs or files to listen to. Returns a numbered list of titles.',
   parameters: { type: 'OBJECT', properties: { query: { type: 'STRING', description: 'A short search query in English, empty for just the newest or most popular' }, sort: { type: 'STRING', description: 'new for the newest songs, popular for the most listened to this week, or relevance (default)' } } }
 };
 const FOUND_PLAY_DECL = {
@@ -479,7 +480,8 @@ const FOUND_PLAY_DECL = {
 };
 async function groqText(system, user, deadline, ms) {
   let last = 'groq failed';
-  for (let i = 0; i < GROQ_KEYS.length; i++) {
+  let auto = false;
+  for (let i = 0; i < GROQ_KEYS.length + 1; i++) {
     const gi = grot++ % GROQ_KEYS.length;
     const key = GROQ_KEYS[gi];
     try {
@@ -490,7 +492,7 @@ async function groqText(system, user, deadline, ms) {
           model: GROQ_MODEL,
           messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
           tools: [{ type: 'browser_search' }],
-          tool_choice: 'required',
+          tool_choice: auto ? 'auto' : 'required',
           reasoning_effort: 'low',
           max_completion_tokens: 1500,
           stream: false
@@ -506,7 +508,7 @@ async function groqText(system, user, deadline, ms) {
       }
       last = 'groq ' + r.status + ' ' + (await r.text()).slice(0, 150);
       if (r.status === 401 || r.status === 403 || r.status === 429) noteKey('מפתח Groq ' + (gi + 1), key, last);
-      if (r.status === 400) break;
+      if (r.status === 400) { if (!auto && /tool_use_failed|Tool choice is required/i.test(last)) { auto = true; continue; } break; }
     } catch (e) {
       if (isBudget(e)) throw e;
       last = 'groq ' + (e.name === 'TimeoutError' ? 'timeout' : e.message);
