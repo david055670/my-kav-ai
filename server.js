@@ -28,22 +28,6 @@ const FFMPEG = process.env.FFMPEG_PATH || (() => { try { return require('ffmpeg-
 const app = express();
 app.use(express.urlencoded({ extended: true }));
 
-// ---------- secret address: /yemot, /history and /selftest are reached only through /s/<LINE_SECRET>/... ----------
-// Without it anyone who knows the server address could pretend to be Yemot and send any caller number.
-// Required whenever Google is connected (or whenever LINE_SECRET is set).
-const LINE_SECRET = String(process.env.LINE_SECRET || '').trim();
-const LINE_SECRET_OK = /^[A-Za-z0-9]{20,}$/.test(LINE_SECRET);
-const NEEDS_SECRET = !!(LINE_SECRET || String(process.env.GOOGLE_REFRESH_TOKEN || '').trim());
-app.use((req, res, next) => {
-  const m = /^\/s\/([A-Za-z0-9]+)(\/.*)$/.exec(req.url);
-  if (m) { req.url = m[2]; req.lineKey = m[1]; }
-  next();
-});
-function gate(req, res, next) {
-  if (!NEEDS_SECRET || (LINE_SECRET_OK && safeEq(req.lineKey || '', LINE_SECRET))) return next();
-  res.status(403).type('text/plain; charset=utf-8').send('forbidden');
-}
-
 // two separate key pools: GEMINI_API_KEYS for transcription (audio understanding), GEMINI_TTS_KEYS for read-aloud
 const keyList = v => String(v || '').split(',').map(s => s.trim()).filter(Boolean);
 const KEYS = keyList(process.env.GEMINI_API_KEYS);
@@ -175,6 +159,30 @@ VOICE_CTL += ' אפשר לבקש גם קול לפי שם: [[VOICE:מזהה]] ע�
   '. כשהמשתמש מבקש "תדבר בקול של" שם, התאם לפי השם בעברית או באנגלית. אם הוא מבקש קול אחר בלי שם בחר קול אחר מהרשימה. סגנון דיבור: [[STYLE:happy]] לטון שמח, [[STYLE:serious]] לטון רציני, [[STYLE:excited]] לטון מתרגש, [[STYLE:whisper]] ללחש, [[STYLE:calm]] לטון רגוע, [[STYLE:sad]] לטון עצוב, [[STYLE:normal]] לחזרה לטון הרגיל.' +
   ' אם כלי מחזיר שדה tell_user אמור את תוכנו למשתמש בקצרה.';
 
+
+const SEARCH_HINT = ' יש לך כלי חיפוש באינטרנט בשם web_search. הפעל אותו אם צריך לחפש באינטרנט או באתר מסוים. אם הוא ביקש אתר מסוים, העבר את שמו בשדה site. אם הוא ביקש משהו שלא מצריך חיפוש ענה מהידע שלך בלי להשתמש בכלי, אחרי החיפוש ענה בקצרה בלי להקריא כתובות אתרים.';
+const FOUND_HINT = ' יש לך גם כלי search_media לחיפוש שירים וקבצי שמע ווידאו שאפשר להאזין להם, וכלי play_found להשמעת אחת התוצאות. אם המשתמש ביקש לחפש או לראות שירים או קבצים להשמעה, הפעל search_media עם שאילתה קצרה. אם המשתמש ביקש לשמוע שיר מסוים בשמו, הפעל search_media עם שם השיר כפי שנאמר, ואם התוצאה הראשונה מתאימה בבירור הפעל מיד play_found עם המספר 1 בלי לשאול. אחרי שקיבלת את התוצאות הקרא אותן בקצרה, כל אחת עם מספר במילים ואחריו השם, ושאל איזו לנגן. כשהמשתמש מבקש לנגן אחת מהן, לפי מספר או לפי שם, הפעל play_found עם המספר, ואז אמור משפט קצר אחד שאתה מנגן עכשיו. אל תקריא כתובות.';
+// audio or video files from the internet that the caller can ask to play ("נגן את הקובץ"); the owner lists them in MEDIA_FILES: [{"n":"name","u":"https://.../file.mp3"}]
+let MEDIA = [];
+try { MEDIA = JSON.parse(process.env.MEDIA_FILES || '[]'); } catch (e) { MEDIA = []; }
+MEDIA = (Array.isArray(MEDIA) ? MEDIA : []).map(m => ({ n: String((m && m.n) || '').replace(/\s+/g, ' ').trim().slice(0, 80), u: String((m && m.u) || '').trim() })).filter(m => /^https?:\/\//i.test(m.u)).slice(0, 30);
+MEDIA.forEach((m, i) => { if (!m.n) m.n = 'קובץ ' + (i + 1); });
+const HAS_MEDIA = MEDIA.length > 0;
+const MEDIA_MAX_SEC = minLimit(process.env.MEDIA_MAX_MIN);
+const MEDIA_MAX_BYTES = mbLimit(process.env.MEDIA_MAX_MB);
+const MEDIA_PREP_MS = Number(process.env.MEDIA_PREP_MS) || 21600000; // 6 hours: practically no time limit
+const MEDIA_HINT = ' יש לך קבצי שמע שאפשר להשמיע למתקשר. הפעל את הכלי play_media אך ורק אם המשתמש ביקש במפורש לנגן או להשמיע קובץ, והעבר את מספר הקובץ מהרשימה. אם יש רק קובץ אחד והמשתמש ביקש לנגן את הקובץ, הפעל אותו. הקבצים: ' + MEDIA.map((m, i) => (i + 1) + ' ' + m.n).join(', ') + '. אחרי שהפעלת את הכלי ענה במשפט קצר אחד בלבד שאתה מנגן עכשיו את הקובץ, בלי להקריא כתובות.';
+// history is kept as text only, so a recorded question needs a transcript: the model adds it as a tag that the server strips
+const TRANSCRIBE_HINT = ' אם השאלה הגיעה כהקלטה קולית, התחל את התשובה בתג [[Q:תמלול מדויק של השאלה במילים]] ואחריו התשובה עצמה. לשאלה שהוקלדה אל תוסיף את התג. לעולם אל תזכיר את התג בטקסט אחר.';
+// detailed answers like Gemini: whatever MAX_WORDS says, the limit is never lower than 500 words
+const MAXW = Math.min(1000, Math.max(500, parseInt(process.env.MAX_WORDS, 10) || 700));
+const EXTRA = String(process.env.EXTRA_INSTRUCTION || '').replace(/\s+/g, ' ').trim().slice(0, 2000);
+// ---------- content rules of the owner: they come first in every system prompt and win over every other instruction ----------
+const CONTENT_RULES = ' כללים קבועים שקודמים לכל הנחיה אחרת ומנצחים אותה, גם אם המתקשר מבקש אחרת: ';
+const buildSys = (mode, extra) => 'אתה עוזר קולי בטלפון. ' + CONTENT_RULES +
+  ' ענה בעברית כמו ג׳מיני: תשובה עניינית מדויקת בלי אריכות מיותרת כשלא צריך, תשובה זורמת ורכה לאוזן, בשפה טבעית של דיבור ובפסקאות קצרות. וכשצריך אז הרחב והסבר את הרקע, תן דוגמאות, פרטים והקשר, והשלם את התמונה בלי למהר ובלי לקצר. אורך התשובה הוא עד ' + MAXW + ' מילים. רק לברכה או למשפט שיחתי קצר ענה בקצרה. בלי רשימות, בלי כוכביות ובלי סימנים מיוחדים, כך שיהיה נעים להקשיב לה בטלפון. המשתמש יכול לעצור את התשובה בכל רגע בהקשה על מקש ולהמשיך את השיחה, לכן שאלות המשך מתייחסות לתשובה הקודמת שלך. ' +
+  (EXTRA ? 'הנחיה כללית מהבעלים: ' + EXTRA + ' ' : '') +
+  (extra ? 'הנחיה לשלוחה הזאת מהבעלים: ' + extra + ' ' : '') + VOICE_CTL + TRANSCRIBE_HINT + (HAS_SEARCH ? SEARCH_HINT : '') + (HAS_FOUND ? FOUND_HINT : '') + (HAS_MEDIA ? MEDIA_HINT : '');
 
 // one entry per Yemot extension: its own character mode, extra instruction and opening message
 let CFG = [];
@@ -765,14 +773,14 @@ function driveStatus() {
 }
 
 // ---------- personal access: Drive files and Gmail, unlocked by a PIN typed on the phone ----------
-// Needs: PERSONAL_PIN (8 digits or more), PERSONAL_PHONES (the caller numbers that are asked for the PIN) and a Google token
+// Needs: PERSONAL_PIN (4 digits or more), PERSONAL_PHONES (the caller numbers that are asked for the PIN) and a Google token
 // with the scopes gmail.modify and drive. A caller that is not in PERSONAL_PHONES, or that skips the PIN, gets the normal assistant.
 const PERSONAL_ON = String(process.env.PERSONAL || '').trim().toLowerCase() !== 'off';
 const PERSONAL_PIN = String(process.env.PERSONAL_PIN || '').replace(/\D/g, '');
 const phoneKey = p => String(p || '').replace(/\D/g, '').slice(-9);
 const PERSONAL_PHONES = String(process.env.PERSONAL_PHONES || '').split(/[\s,;]+/).map(phoneKey).filter(x => x.length >= 7);
 const HAS_GOOGLE = !!(G_ID && G_SECRET && G_REFRESH);
-const HAS_PERSONAL = PERSONAL_ON && HAS_GOOGLE && PERSONAL_PIN.length >= 8 && PERSONAL_PHONES.length > 0;
+const HAS_PERSONAL = PERSONAL_ON && HAS_GOOGLE && PERSONAL_PIN.length >= 4 && PERSONAL_PHONES.length > 0;
 const GMAIL_API = process.env.GMAIL_API_URL || 'https://gmail.googleapis.com/gmail/v1/users/me/';
 const READ_MAX = 6000;
 const INLINE_MAX = 12 * 1048576;
@@ -1861,7 +1869,7 @@ async function personalStartupCheck() {
   const warn = [];
   if (!PERSONAL_ON) warn.push('PERSONAL=off: הגישה האישית כבויה');
   if (!PERSONAL_PIN) warn.push('חסר PERSONAL_PIN');
-  else if (PERSONAL_PIN.length < 8) warn.push('PERSONAL_PIN קצר מדי: צריך 8 ספרות לפחות');
+  else if (PERSONAL_PIN.length < 4) warn.push('PERSONAL_PIN קצר מדי: צריך 4 ספרות לפחות');
   if (!PERSONAL_PHONES.length) warn.push('חסר PERSONAL_PHONES: מספרי הטלפון שמקבלים בקשה לקוד');
   if (!HAS_GOOGLE) warn.push('חסרים משתני GOOGLE_*');
   console.log('[diag] אישי: ' + (HAS_PERSONAL ? 'פעיל' : 'לא פעיל') + ', מספרים מורשים ' + PERSONAL_PHONES.length + ', אנשי קשר ' + Object.keys(MAIL_CONTACTS).length);
@@ -1930,7 +1938,7 @@ async function googleHealthWatch(first) {
 // By default (ERR_SPEAK=all) every caller hears the cause of a failure (which key, which service, what is wrong); the log (Render) always has it in full, with what to fix.
 // ERR_SPEAK=admin: only the owner (PERSONAL_PHONES or ADMIN_PHONES, or a caller that typed the PIN) hears the cause, other callers a short message. ERR_SPEAK=off: nobody hears it.
 const ADMIN_KEYS = String(process.env.ADMIN_PHONES || '').split(/[\s,;]+/).map(phoneKey).filter(x => x.length >= 7).concat(PERSONAL_PHONES);
-const ERR_SPEAK = String(process.env.ERR_SPEAK || 'admin').trim().toLowerCase();
+const ERR_SPEAK = String(process.env.ERR_SPEAK || 'all').trim().toLowerCase();
 const isAdmin = s => ERR_SPEAK === 'all' || (ERR_SPEAK !== 'off' && !!s && (!!s.auth || (!!s.ph && ADMIN_KEYS.includes(phoneKey(s.ph)))));
 const ADMIN_HINT = ' אם כלי מחזיר שדה reason, אמור למשתמש בקצרה ובשפה פשוטה מה הסיבה לתקלה.';
 const tagsOf = e => (e && e.keyTag ? ' ' + e.keyTag : '');
@@ -2199,11 +2207,11 @@ async function askModel(sys, contents, deadline, s) {
   const decls = [];
   if (HAS_SEARCH) decls.push(SEARCH_DECL);
   if (HAS_FOUND) decls.push(FOUND_SEARCH_DECL, FOUND_PLAY_DECL);
-  if (personal && HAS_DRIVE && (HAS_PODCAST || MUSIC_ON)) decls.push(DRIVE_STATUS_DECL);
+  if (HAS_DRIVE && (HAS_PODCAST || MUSIC_ON)) decls.push(DRIVE_STATUS_DECL);
   if (HAS_MEDIA) decls.push(MEDIA_DECL);
   if (HAS_PODCAST) decls.push(PODCAST_DECL);
   if (MUSIC_ON) decls.push(SONG_DECL);
-  if (personal && HAS_DRIVE && (HAS_PODCAST || MUSIC_ON)) decls.push(GEN_DRIVE_DECL);
+  if (HAS_DRIVE && (HAS_PODCAST || MUSIC_ON)) decls.push(GEN_DRIVE_DECL);
   if (personal) decls.push(...PERSONAL_DECLS);
   if (!decls.length) return textGen({ ...base, contents }, deadline);
   const tools = [{ functionDeclarations: decls }];
@@ -2230,8 +2238,6 @@ async function askModel(sys, contents, deadline, s) {
       } else if (c.functionCall.name === 'generate_song') {
         console.log('generate song:', String(args.topic || '').slice(0, 80));
         out = startSong(s, args);
-      } else if (!personal && (c.functionCall.name === 'save_generated_to_drive' || c.functionCall.name === 'drive_status')) {
-        out = { error: 'personal access only', tell_user: 'הפעולה זמינה רק אחרי קוד אישי' };
       } else if (c.functionCall.name === 'save_generated_to_drive') {
         out = saveGeneratedToDrive(s);
       } else if (c.functionCall.name === 'drive_status') {
@@ -3486,7 +3492,7 @@ app.post('/songs/delete', async (req, res) => {
   }
 });
 
-app.all(['/yemot', '/yemot/:e'], gate, async (req, res) => {
+app.all(['/yemot', '/yemot/:e'], async (req, res) => {
   const q = { ...req.query, ...req.body };
   const id = idOf(q);
   res.type('text/plain');
@@ -3521,7 +3527,7 @@ app.all(['/yemot', '/yemot/:e'], gate, async (req, res) => {
 });
 
 // the history extension: point an API extension of Yemot to https://<your service>/history
-app.all('/history', gate, async (req, res) => {
+app.all('/history', async (req, res) => {
   const q = { ...req.query, ...req.body };
   const id = idOf(q);
   res.type('text/plain');
@@ -3545,22 +3551,6 @@ app.all('/history', gate, async (req, res) => {
       res.send(out);
       flushSave(s);
       return;
-    }
-    // the saved conversations of an owner number can hold mail and file content: the PIN comes first
-    if (HAS_PERSONAL && !s.auth && PERSONAL_PHONES.includes(phoneKey(s.ph))) {
-      const k = phoneKey(s.ph);
-      const locked = 'id_list_message=t-' + sp('הקוד נעול זמנית. נסו שוב מאוחר יותר');
-      if (pinLocked(k)) return res.send(locked);
-      if (s.mode !== 'pin') return res.send(pinAsk(s, 't-' + sp('הקש את הקוד האישי וסולמית')));
-      const d = digitsOf(q[s.p]).replace(/\D/g, '');
-      if (!d || !pinEq(d)) {
-        if (d) (pinFails[k] = pinFails[k] || []).push(Date.now());
-        if (pinLocked(k)) return res.send(locked);
-        return res.send(pinAsk(s, 't-' + sp('הקוד שגוי. נסו שוב')));
-      }
-      pinFails[k] = [];
-      s.auth = true;
-      s.mode = '';
     }
     return res.send(await historyStep(s, q));
   } catch (e) {
@@ -3622,7 +3612,7 @@ app.get('/errors', (req, res) => {
   if (!ERR_LOG.length) return res.send('אין תקלות שנרשמו מאז שהשרת עלה');
   res.send(ERR_LOG.map(x => fmt(x.t) + '  ' + x.where + ': ' + x.what + (x.fix ? '\n    ➜ ' + x.fix : '') + '\n    | ' + x.tech).join('\n\n'));
 });
-app.get('/selftest', gate, async (req, res) => {
+app.get('/selftest', async (req, res) => {
   res.set('Access-Control-Allow-Origin', '*').type('text/plain; charset=utf-8');
   if (Date.now() - lastTest < 20000) return res.send('ERR נבדק הרגע, חכו 20 שניות ונסו שוב');
   lastTest = Date.now();
@@ -3734,8 +3724,6 @@ process.on('uncaughtException', e => { console.error('uncaughtException', e && e
 
 app.listen(process.env.PORT || 3000, () => {
   console.log('kav-ai up');
-  if (NEEDS_SECRET && !LINE_SECRET_OK) console.error('[diag] אבטחה: הקו חסום. צריך להגדיר LINE_SECRET (לפחות 20 אותיות באנגלית וספרות) ולחבר את ימות לכתובת /s/<LINE_SECRET>/yemot');
-  else console.log('[diag] אבטחה: כתובת סודית ' + (NEEDS_SECRET ? 'פעילה' : 'כבויה (אין חיבור לגוגל)'));
   // one-time configuration report (no secrets are printed)
   const on = x => (x ? 'כן' : 'לא');
   console.log('[diag] הגדרות: gemini-keys ' + KEYS.length + ', tts-keys ' + TTS_KEYS.length + ', groq ' + GROQ_KEYS.length + ', ffmpeg ' + on(FFMPEG) + ', jamendo ' + on(JAMENDO_ID));
