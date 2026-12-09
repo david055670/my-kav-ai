@@ -13,7 +13,7 @@
 //  גוגל צאט  GCHAT=off מכבה את כלי הצאט (google-chat.js) | GCHAT_SEARCH_SPACES (15) כמה צאטים אחרונים החיפוש סורק | GCHAT_SEARCH_PAGES (2) כמה עמודים של 100 הודעות בכל צאט
 //            הרשאות OAuth נדרשות: chat.spaces.readonly, chat.messages, chat.messages.reactions (ולהפעיל Google Chat API בפרויקט)
 //  שלב 8  PROG_SAY=off מכבה דיווח רבעים בקו
-//  יוטיוב  YOUTUBE=off מכבה חיפוש והשמעה מיוטיוב | YT_DLP_PATH (yt-dlp) נתיב לבינארי yt-dlp אם אינו ב-PATH | YOUTUBE_MAX_MIN הגבלת אורך השמעה בדקות | YOUTUBE_API_KEY (מפתח רשמי של יוטיוב לחיפוש; YOUTUBE_REGION=IL, YOUTUBE_LANG=he) | YT_COOKIES_B64 (קובץ עוגיות ב-base64) | YT_PROXY (פרוקסי, למשל http://user:pass@host:port) | YT_DLP_AUTO=off מכבה הורדה אוטומטית של yt-dlp (ברירת מחדל: יורד לבד בעליית השרת)
+//  יוטיוב  YOUTUBE=off מכבה חיפוש והשמעה מיוטיוב | YT_DLP_PATH (yt-dlp) נתיב לבינארי yt-dlp אם אינו ב-PATH | YOUTUBE_MAX_MIN הגבלת אורך השמעה בדקות | YOUTUBE_API_KEY (מפתח רשמי של יוטיוב לחיפוש; YOUTUBE_REGION=IL, YOUTUBE_LANG=he) | YT_VIDEO_HEIGHT (איכות סרטון שנשמר בדרייב, 720) | YT_SAVE_MAX_MIN (אורך מקסימלי לשמירה בדרייב) | YT_COOKIES_B64 (קובץ עוגיות ב-base64) | YT_PROXY (פרוקסי, למשל http://user:pass@host:port) | YT_DLP_AUTO=off מכבה הורדה אוטומטית של yt-dlp (ברירת מחדל: יורד לבד בעליית השרת)
 // ============================================================================================================
 
 const express = require('express');
@@ -2374,6 +2374,97 @@ async function prepareYoutube(item, d, s) {
     for (const x of ['.in', '.wav']) fs.rm(tmp + x, { force: true }, () => {});
   }
 }
+// ---- YouTube -> Google Drive without playing: "download this video and put it in my Drive" ----
+const YT_DRIVE = YT_ON && HAS_DRIVE && HAS_FOUND;
+const YT_VIDEO_HEIGHT = Math.min(2160, Math.max(144, parseInt(process.env.YT_VIDEO_HEIGHT, 10) || 720));
+const YT_SAVE_MAX_SEC = minLimit(process.env.YT_SAVE_MAX_MIN);
+const YT_DRIVE_DECL = {
+  name: 'save_found_to_drive',
+  description: 'Download one of the results of the last search_media (a YouTube video) and upload it to the Google Drive of the user in the background, WITHOUT playing it. Call ONLY when the user asked to download or save it to the Drive.',
+  parameters: OBJ({ number: NUM('The number of the result in the list'), format: STR('video (default) for the whole video, or audio when the user wants only the sound or a song as an mp3') }, ['number'])
+};
+const YT_DRIVE_HINT = ' כשהמשתמש מבקש להוריד או לשמור סרטון, שיר או שיעור מיוטיוב בדרייב (ולא להשמיע אותו), הפעל search_media ואז save_found_to_drive עם מספר התוצאה, ולא play_found. אם התוצאה הראשונה מתאימה בבירור שמור אותה מיד בלי לשאול. אם ביקש רק את הקול, אודיו או mp3 העבר format=audio, אחרת video. אחרי שהפעלת אותו אמור במשפט קצר אחד שההורדה וההעלאה לדרייב התחילו ברקע, ושתהיה הודעה כשזה יסתיים. אם הוא שואל כמה נשאר הפעל drive_status.';
+// runs yt-dlp and reports the percent of the download (0-100) while it runs
+function ytRun(args, onPct, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const pr = spawn(YT_DLP, ['--newline', '--no-warnings', '--no-playlist', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let err = '', buf = '', killed = false;
+    const timer = setTimeout(() => { killed = true; pr.kill('SIGKILL'); }, timeoutMs);
+    pr.stdout.on('data', d => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        const m = /\[download\]\s+([\d.]+)%/.exec(line);
+        if (m && onPct) onPct(parseFloat(m[1]));
+      }
+    });
+    pr.stderr.on('data', d => { err = (err + d).slice(-3000); });
+    pr.on('error', e => { clearTimeout(timer); reject(e); });
+    pr.on('close', code => {
+      clearTimeout(timer);
+      if (code === 0 && !killed) return resolve();
+      const e = new Error(killed ? 'yt-dlp timed out' : 'yt-dlp exit ' + code);
+      e.stderr = err;
+      reject(e);
+    });
+  });
+}
+function startYoutubeDriveSave(s, args) {
+  if (!YT_DRIVE) return { error: 'not available', tell_user: 'ההורדה מיוטיוב לדרייב לא מופעלת בשרת' };
+  const item = ((s && s.found) || [])[Number(args.number) - 1];
+  if (!item) return { error: 'no such result: search first' };
+  if (!(item.src === 'youtube' || /(?:youtube\.com|youtu\.be)\//i.test(String(item.url || '')))) return { error: 'only YouTube results can be saved to the Drive', tell_user: 'אפשר לשמור בדרייב רק סרטונים מיוטיוב' };
+  if (driveBusy >= DRIVE_PARALLEL) return { error: 'an upload is already running, try again in a few minutes', tell_user: 'כבר רצה העלאה אחרת, נסה שוב בעוד כמה דקות' };
+  const audio = String(args.format || '').toLowerCase() === 'audio';
+  const title = String(item.title || 'youtube').slice(0, 100);
+  const job = newJob(title, s);
+  driveJobs.unshift(job); driveJobs.length = Math.min(driveJobs.length, 10);
+  driveBusy++;
+  (async () => {
+    const base = 'ytsave-' + crypto.randomBytes(4).toString('hex');
+    const tmp = path.join(os.tmpdir(), base);
+    let file = '';
+    try {
+      await ytEnsure();
+      if (!FFMPEG) throw new Error('ffmpeg missing: the file cannot be prepared');
+      const dlMax = audio ? 45 : DL_SHARE;
+      const fmt = audio ? 'bestaudio/best' : 'bv*[height<=' + YT_VIDEO_HEIGHT + ']+ba/b[height<=' + YT_VIDEO_HEIGHT + ']/b';
+      const a = ['-f', fmt, '--ffmpeg-location', FFMPEG, ...ytExtraArgs(), '-o', tmp + '.%(ext)s'];
+      if (!audio) a.push('--merge-output-format', 'mp4');
+      if (Number.isFinite(YT_SAVE_MAX_SEC)) a.push('--match-filter', 'duration<=' + YT_SAVE_MAX_SEC);
+      a.push(item.url);
+      await ytRun(a, p => job.set(p * dlMax / 100), 30 * 60000);
+      const got = fs.readdirSync(os.tmpdir()).filter(f => f.startsWith(base + '.') && !/\.(part|ytdl)$/.test(f))[0];
+      if (!got) throw new Error('no playable file found (nothing was downloaded)');
+      file = path.join(os.tmpdir(), got);
+      let ext = got.split('.').pop().toLowerCase();
+      let mime = ext === 'mp4' ? 'video/mp4' : ext === 'webm' ? 'video/webm' : 'application/octet-stream';
+      if (audio) {
+        const mp3 = tmp + '.mp3';
+        await ffmpegRun(['-i', file, '-vn', '-codec:a', 'libmp3lame', '-b:a', '128k', mp3], { timeout: 30 * 60000, prog: job, from: 45, to: 60 });
+        fs.rm(file, { force: true }, () => {});
+        file = mp3; ext = 'mp3'; mime = 'audio/mpeg';
+      }
+      job.step = 'upload';
+      const name = title.replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100) + '.' + ext;
+      await driveUpload(file, name, p => job.set(60 + p * 40), mime);
+      job.state = 'done'; job.set(100);
+      if (job.s) job.s.driveNote = 'done';
+      console.log('[youtube] saved to Drive:', name);
+    } catch (e) {
+      const why = String(e.stderr || e.message || e).replace(/\s+/g, ' ').trim();
+      console.error('[youtube] save to Drive failed:', why.slice(-400));
+      job.state = 'failed'; job.error = why.slice(-200);
+      if (job.s) { job.s.driveNote = 'failed'; job.s.driveWhy = diagnose(e).admRaw; }
+      problemLog('הורדה מיוטיוב לדרייב', e);
+    } finally {
+      job.s = null; driveBusy--;
+      for (const f of fs.readdirSync(os.tmpdir())) if (f.startsWith(base)) fs.rm(path.join(os.tmpdir(), f), { force: true }, () => {});
+    }
+  })();
+  return { status: 'downloading and uploading to the Drive in the background', title, format: audio ? 'audio' : 'video' };
+}
 function startFound(s, n) {
   const item = ((s && s.found) || [])[Number(n) - 1];
   if (!item) return { error: 'no such result' };
@@ -2413,15 +2504,16 @@ async function takeMedia(s) {
 // asks the model; when it calls a tool (web_search or play_media) the tool is run and the result is sent back, up to 3 rounds
 async function askModel(sys, contents, deadline, s) {
   const personal = !!(s && s.auth && HAS_PERSONAL);
-  const base = { systemInstruction: { parts: [{ text: (personal ? sys + PERSONAL_HINT + PERSONAL_HINT2 + GX.hint() + GC.hint() : sys) + (isAdmin(s) ? ADMIN_HINT : '') + (HAS_PODCAST ? PODCAST_HINT : '') + (MUSIC_ON ? SONG_HINT : '') + (HAS_DRIVE ? DRIVE_PROG_HINT : '') }] } };
+  const base = { systemInstruction: { parts: [{ text: (personal ? sys + PERSONAL_HINT + PERSONAL_HINT2 + GX.hint() + GC.hint() : sys) + (isAdmin(s) ? ADMIN_HINT : '') + (HAS_PODCAST ? PODCAST_HINT : '') + (MUSIC_ON ? SONG_HINT : '') + (HAS_DRIVE ? DRIVE_PROG_HINT : '') + (YT_DRIVE ? YT_DRIVE_HINT : '') }] } };
   const decls = [];
   if (HAS_SEARCH) decls.push(SEARCH_DECL);
   if (HAS_FOUND) decls.push(FOUND_SEARCH_DECL, FOUND_PLAY_DECL);
-  if (HAS_DRIVE && (HAS_PODCAST || MUSIC_ON)) decls.push(DRIVE_STATUS_DECL);
+  if (HAS_DRIVE && (HAS_PODCAST || MUSIC_ON || YT_DRIVE)) decls.push(DRIVE_STATUS_DECL);
   if (HAS_MEDIA) decls.push(MEDIA_DECL);
   if (HAS_PODCAST) decls.push(PODCAST_DECL);
   if (MUSIC_ON) decls.push(SONG_DECL);
   if (HAS_DRIVE && (HAS_PODCAST || MUSIC_ON)) decls.push(GEN_DRIVE_DECL);
+  if (YT_DRIVE) decls.push(YT_DRIVE_DECL);
   if (personal) decls.push(...PERSONAL_DECLS);
   if (!decls.length) return textGen({ ...base, contents }, deadline);
   const tools = [{ functionDeclarations: decls }];
@@ -2450,6 +2542,9 @@ async function askModel(sys, contents, deadline, s) {
         out = startSong(s, args);
       } else if (c.functionCall.name === 'save_generated_to_drive') {
         out = saveGeneratedToDrive(s);
+      } else if (c.functionCall.name === 'save_found_to_drive') {
+        console.log('youtube to drive:', String(args.number), String(args.format || ''));
+        out = startYoutubeDriveSave(s, args);
       } else if (c.functionCall.name === 'drive_status') {
         out = driveStatus();
       } else if (personal && PERSONAL_NAMES.has(c.functionCall.name)) {
