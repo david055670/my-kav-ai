@@ -214,6 +214,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 function hint(msg) {
   const m = String(msg || '');
   const H = [
+    [/youtube sign-in required|Sign in to confirm|not a bot/i, 'יוטיוב דורש התחברות: לייצא עוגיות חדשות ולעדכן את YT_COOKIES_B64, או להגדיר YT_PROXY'],
     [/media download \d+/, 'הקישור של הקובץ שגוי או חסום: לבדוק את הקישור ב-MEDIA_FILES'],
     [/GROQ_API_KEYS is empty/, 'להגדיר GROQ_API_KEYS בהגדרות השרת ברנדר'],
     [/jamendo/i, 'לבדוק את JAMENDO_CLIENT_ID (מזהה לקוח מ-developer.jamendo.com)'],
@@ -2021,6 +2022,7 @@ function softPre(s) {
   const fresh = q.filter(x => sayOnce('soft:' + x.key));
   return fresh.length ? 't-' + sp(fresh.map(x => x.text).join('. ')) + '.' : '';
 }
+PROBLEM_RULES.unshift([/youtube sign-in required|Sign in to confirm|not a bot|exporting-youtube-cookies/i, 'יוטיוב חסם את ההורדה', () => 'יוטיוב דורש התחברות. צריך לרענן את העוגיות או להגדיר פרוקסי']);
 PROBLEM_RULES.unshift(
   [/(gmail|drive|sheet)[ \w]* (403|429)[\s\S]*(rateLimit|userRateLimit|quota)/i, 'גוגל עמוסה כרגע נסו שוב', () => 'מכסת הבקשות של גוגל נגמרה זמנית. צריך לחכות כמה דקות'],
   [/(gmail|drive)[ \w]* 404/i, 'לא מצאתי את הקובץ או המייל', () => 'הקובץ או המייל לא נמצאו. אולי נמחקו'],
@@ -2339,6 +2341,30 @@ function ytExtraArgs() {
   if (String(process.env.YT_JS_RUNTIME || '').trim().toLowerCase() !== 'off') a.push('--js-runtimes', 'node');
   return a;
 }
+// describes the cookies that yt-dlp gets (without printing any value), so the log says WHY YouTube asks to sign in
+function ytCookieInfo() {
+  let raw = '';
+  try {
+    if (process.env.YT_COOKIES_B64) raw = Buffer.from(String(process.env.YT_COOKIES_B64).trim(), 'base64').toString('utf8');
+    else if (process.env.YT_COOKIES_FILE && fs.existsSync(process.env.YT_COOKIES_FILE)) raw = fs.readFileSync(process.env.YT_COOKIES_FILE, 'utf8');
+  } catch (e) { return 'cookies: unreadable (' + String(e.message).slice(0, 60) + ')'; }
+  if (!raw) return 'no cookies configured: YT_COOKIES_B64 is empty or missing in the settings of the server';
+  const rows = raw.split(/\r?\n/).filter(l => l && (!l.startsWith('#') || l.startsWith('#HttpOnly_'))).map(l => l.replace(/^#HttpOnly_/, '').split('\t')).filter(c => c.length >= 7);
+  const yt = rows.filter(c => /(youtube|google)\.com$/.test(c[0].replace(/^\./, '')));
+  const names = new Set(yt.map(c => c[5]));
+  const login = ['SID', '__Secure-3PSID', 'LOGIN_INFO'].filter(n => names.has(n));
+  const now = Date.now() / 1000;
+  const expired = yt.filter(c => Number(c[4]) > 0 && Number(c[4]) < now).length;
+  const head = /^# (Netscape )?HTTP Cookie File/m.test(raw) ? '' : ' | the first line "# Netscape HTTP Cookie File" is missing';
+  return 'cookies: ' + rows.length + ' in total, ' + yt.length + ' of youtube/google, login cookies: ' + (login.length ? login.join(',') : 'NONE (the file is not from a signed in account)') + (expired ? ', expired: ' + expired : '') + head;
+}
+// true when YouTube asked to sign in (bot check); the state of the cookies is written to the log
+function ytBotCheck(why) {
+  if (!/Sign in to confirm|not a bot|exporting-youtube-cookies/i.test(String(why))) return false;
+  console.error('[youtube] YouTube asks to sign in. ' + ytCookieInfo() + (YT_PROXY ? '' : ' | no YT_PROXY is set'));
+  return true;
+}
+if (YT_ON) setTimeout(() => console.log('[youtube] ' + ytCookieInfo()), 6000).unref();
 async function prepareYoutube(item, d, s) {
   const vid = ytExtractId(item.url) || crypto.createHash('sha1').update(item.url).digest('hex').slice(0, 12);
   const name = 'yt' + vid.slice(0, 12);
@@ -2385,6 +2411,7 @@ async function prepareYoutube(item, d, s) {
     // the real reason is in the stderr of yt-dlp (the message of the error only holds the command line)
     const why = String(e.stderr || e.message || e).replace(/\s+/g, ' ').trim();
     console.error('[youtube] yt-dlp failed:', why.slice(-400));
+    if (ytBotCheck(why)) throw new Error('youtube sign-in required (bot check): the cookies are missing or expired, or the IP of the server is blocked');
     throw new Error('no playable file found (' + why.slice(-100) + ')');
   } finally {
     for (const x of ['.in', '.wav']) fs.rm(tmp + x, { force: true }, () => {});
@@ -2540,6 +2567,7 @@ function downloadMediaTool(s, args) {
     } catch (e) {
       const why = String(e.stderr || e.message || e).replace(/\s+/g, ' ').trim();
       console.error('[download] failed:', why.slice(-400));
+      ytBotCheck(why);
       it.state = 'failed'; it.error = why.slice(-150);
       job.state = 'failed'; job.error = why.slice(-200);
       if (job.s) { job.s.driveNote = 'dlfail'; job.s.driveWhy = diagnose(e).admRaw; }
@@ -3858,6 +3886,7 @@ async function ingestSong(buf, owner) {
 
 // files that were dropped in the songs folder (for example through the Yemot file manager) are cut and replaced by pieces
 let scanning = false;
+let rawGone = 0;
 const rawFail = {};
 async function scanRaw() {
   if (!SD || scanning || !RAW_TOKEN) return;
@@ -3866,6 +3895,7 @@ async function scanRaw() {
     const l = await songList(Date.now() + 10000);
     for (const name of l.raw) {
       if ((rawFail[name] || 0) > Date.now()) continue;
+      if (/^M\d{3,5}\.(wav|mp3)$/i.test(name)) continue; // system recordings of Yemot, not songs
       try {
         const r = await http(YM + 'DownloadFile?token=' + enc(TOKEN) + '&path=' + enc(yp(name, SD)), {}, 60000, Date.now() + 90000);
         const b = Buffer.from(await r.arrayBuffer());
@@ -3875,13 +3905,15 @@ async function scanRaw() {
         del(name, SD);
         console.log('song ingested from', name);
       } catch (e) {
-        rawFail[name] = Date.now() + 3600000;
-        console.error('song ingest failed', name, String(e.message).slice(0, 120));
+        const gone = /download failed 404|does not exist/i.test(String(e.message));
+        rawFail[name] = Date.now() + (gone ? 7 * 86400000 : 3600000); // a file that does not exist is not asked for again for a week
+        if (gone) rawGone++; else console.error('song ingest failed', name, String(e.message).slice(0, 120));
       }
     }
   } catch (e) {
     if (!e.quiet) console.error('songs scan failed:', String(e.message).slice(0, 400));
   } finally {
+    if (rawGone) { console.log('[שירים] דילוג על ' + rawGone + ' קבצים שלא קיימים להורדה בתיקיית השירים (לא נבדקים שוב שבוע)'); rawGone = 0; }
     scanning = false;
   }
 }
