@@ -2264,6 +2264,8 @@ function ytExtraArgs() {
     try { fs.copyFileSync(ytCookiePath, cp); a.push('--cookies', cp); setTimeout(() => fs.rm(cp, { force: true }, () => {}), 600000).unref(); } catch (e) { /* no cookies */ }
   }
   if (YT_PROXY) a.push('--proxy', YT_PROXY);
+  // newer yt-dlp needs a JavaScript runtime to solve the YouTube challenge; node is already here (YT_JS_RUNTIME=off disables)
+  if (String(process.env.YT_JS_RUNTIME || '').trim().toLowerCase() !== 'off') a.push('--js-runtimes', 'node');
   return a;
 }
 async function prepareYoutube(item, d, s) {
@@ -2309,7 +2311,10 @@ async function prepareYoutube(item, d, s) {
     return { name };
   } catch (e) {
     if (isBudget(e)) throw e;
-    throw new Error('no playable file found (' + String(e.message || e).slice(0, 100) + ')');
+    // the real reason is in the stderr of yt-dlp (the message of the error only holds the command line)
+    const why = String(e.stderr || e.message || e).replace(/\s+/g, ' ').trim();
+    console.error('[youtube] yt-dlp failed:', why.slice(-400));
+    throw new Error('no playable file found (' + why.slice(-100) + ')');
   } finally {
     for (const x of ['.in', '.wav']) fs.rm(tmp + x, { force: true }, () => {});
   }
