@@ -13,6 +13,7 @@
 //  גוגל צאט  GCHAT=off מכבה את כלי הצאט (google-chat.js) | GCHAT_SEARCH_SPACES (15) כמה צאטים אחרונים החיפוש סורק | GCHAT_SEARCH_PAGES (2) כמה עמודים של 100 הודעות בכל צאט
 //            הרשאות OAuth נדרשות: chat.spaces.readonly, chat.messages, chat.messages.reactions (ולהפעיל Google Chat API בפרויקט)
 //  שלב 8  PROG_SAY=off מכבה דיווח רבעים בקו
+//  יוטיוב  YOUTUBE=off מכבה חיפוש והשמעה מיוטיוב | YT_DLP_PATH (yt-dlp) נתיב לבינארי yt-dlp אם אינו ב-PATH | YOUTUBE_MAX_MIN הגבלת אורך השמעה בדקות | YT_COOKIES_B64 (קובץ עוגיות ב-base64) | YT_PROXY (פרוקסי, למשל http://user:pass@host:port) | YT_DLP_AUTO=off מכבה הורדה אוטומטית של yt-dlp (ברירת מחדל: יורד לבד בעליית השרת)
 // ============================================================================================================
 
 const express = require('express');
@@ -2132,6 +2133,18 @@ async function searchMedia(s, query, deadline, sort) {
       if (!GROQ_KEYS.length) return { error: 'search unavailable', detail: 'jamendo ' + String(e.message).slice(0, 150) };
     }
   }
+  if (YT_ON && GROQ_KEYS.length) {
+    try {
+      const ytItems = await youtubeSearch(query, sort, deadline);
+      if (ytItems.length) {
+        s.found = [...(s.found || []), ...ytItems].slice(0, 6);
+        return { results: s.found.map((x, i) => ({ number: i + 1, title: x.title })) };
+      }
+    } catch (e) {
+      if (isBudget(e)) throw e;
+      console.error('youtube search failed:', String(e.message).slice(0, 150));
+    }
+  }
   if (!query) return { error: 'ask the user what to search for' };
   if (!GROQ_KEYS.length) return { error: 'search unavailable', detail: 'GROQ_API_KEYS is empty' };
   try {
@@ -2153,6 +2166,9 @@ async function findMediaUrls(title, deadline) {
   return parseList(t).map(x => String((x && x.url) || '').trim()).filter(u => /^https?:\/\//i.test(u)).slice(0, 4);
 }
 async function prepareFound(item, d, s) {
+  if (item.src === 'youtube' || /(?:youtube\.com|youtu\.be)\//i.test(String(item.url || ''))) {
+    return await prepareYoutube(item, d, s);
+  }
   const dl = Date.now() + MEDIA_PREP_MS + 40000;
   const tried = new Set();
   const attempt = async url => { tried.add(url); return prepareMedia({ n: item.title, u: url }, d, dl, s); };
@@ -2163,6 +2179,140 @@ async function prepareFound(item, d, s) {
     try { return await attempt(u); } catch (e) { if (isBudget(e) || e.blocked) throw e; console.error('found file failed:', String(e.message).slice(0, 120)); }
   }
   throw new Error('no playable file found');
+}
+// ---------- YouTube: search and play on the phone line ----------
+const YT_ON = String(process.env.YOUTUBE || '').trim().toLowerCase() !== 'off';
+let YT_DLP = process.env.YT_DLP_PATH || 'yt-dlp';
+// automatic yt-dlp: when YT_DLP_PATH is not set, the standalone linux binary (no python needed) is downloaded from GitHub into the temp folder
+// at startup, and again when the copy is older than 24 hours, so it stays up to date. YT_DLP_AUTO=off disables it.
+const YT_AUTO = YT_ON && !process.env.YT_DLP_PATH && process.platform === 'linux' && String(process.env.YT_DLP_AUTO || '').trim().toLowerCase() !== 'off';
+const YT_DLP_URL = process.env.YT_DLP_URL || 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux';
+const YT_DLP_FILE = path.join(os.tmpdir(), 'yt-dlp-bin');
+let ytReady = null;
+function ytEnsure() {
+  if (!YT_AUTO) return Promise.resolve();
+  if (ytReady) return ytReady;
+  ytReady = (async () => {
+    try {
+      try { if (Date.now() - fs.statSync(YT_DLP_FILE).mtimeMs < 86400000) { YT_DLP = YT_DLP_FILE; return; } } catch (e) { /* not downloaded yet */ }
+      console.log('[youtube] downloading yt-dlp...');
+      const r = await fetch(YT_DLP_URL, { redirect: 'follow', signal: AbortSignal.timeout(120000) });
+      if (!r.ok) throw new Error('yt-dlp download ' + r.status);
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (buf.length < 1000000) throw new Error('yt-dlp download too small (' + buf.length + ' bytes)');
+      const tmpf = YT_DLP_FILE + '.' + crypto.randomBytes(3).toString('hex');
+      fs.writeFileSync(tmpf, buf, { mode: 0o755 });
+      fs.renameSync(tmpf, YT_DLP_FILE);
+      YT_DLP = YT_DLP_FILE;
+      console.log('[youtube] yt-dlp ready (' + Math.round(buf.length / 1048576) + ' MB)');
+    } catch (e) {
+      console.error('[youtube] yt-dlp auto download failed:', String(e.message).slice(0, 150));
+      ytReady = null; // try again at the next request
+      if (fs.existsSync(YT_DLP_FILE)) YT_DLP = YT_DLP_FILE;
+    }
+  })();
+  return ytReady;
+}
+if (YT_AUTO) setTimeout(() => { ytEnsure(); }, 5000).unref();
+const YT_MAX_SEC = minLimit(process.env.YOUTUBE_MAX_MIN || process.env.MEDIA_MAX_MIN);
+
+function ytExtractId(u) {
+  const m = /(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|shorts\/|embed\/|v\/))([A-Za-z0-9_-]{11})/.exec(String(u || ''));
+  return m ? m[1] : '';
+}
+
+async function youtubeSearch(query, sort, deadline) {
+  const q = String(query || '').trim().slice(0, 200);
+  const so = String(sort || '').toLowerCase();
+  const prompt = q
+    ? 'Search YouTube for "' + q + '"' + (so === 'new' ? ' (newest)' : so === 'popular' ? ' (most popular)' : '') + '. Return up to 6 items with {"title": "video title", "url": "https://www.youtube.com/watch?v=ID"}.'
+    : 'Search YouTube for ' + (so === 'new' ? 'newest music videos' : 'top trending music') + '. Return up to 6 items with {"title": "video title", "url": "https://www.youtube.com/watch?v=ID"}.';
+  if (!GROQ_KEYS.length) return [];
+  const t = await groqText(MEDIA_JSON_SYS + prompt, q || 'youtube music', deadline, 35000);
+  const out = [];
+  const seen = new Set();
+  for (const x of parseList(t)) {
+    const title = String((x && x.title) || '').replace(/\s+/g, ' ').trim().slice(0, 100);
+    const rawUrl = String((x && x.url) || '').trim();
+    const vid = ytExtractId(rawUrl);
+    const url = vid ? 'https://www.youtube.com/watch?v=' + vid : (/^https?:\/\/(www\.)?(youtube\.com|youtu\.be)\//i.test(rawUrl) ? rawUrl : '');
+    if (title && url && !seen.has(url)) {
+      seen.add(url);
+      out.push({ title, url, src: 'youtube' });
+    }
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
+// cookies (YT_COOKIES_B64 = a base64 of cookies.txt, or YT_COOKIES_FILE = a path) and an optional proxy (YT_PROXY) help against the blocking of cloud servers by YouTube
+const YT_PROXY = String(process.env.YT_PROXY || '').trim();
+let ytCookiePath = '';
+function ytExtraArgs() {
+  const a = [];
+  try {
+    if (!ytCookiePath) {
+      if (process.env.YT_COOKIES_B64) {
+        ytCookiePath = path.join(os.tmpdir(), 'yt-cookies.txt');
+        fs.writeFileSync(ytCookiePath, Buffer.from(String(process.env.YT_COOKIES_B64).trim(), 'base64'), { mode: 0o600 });
+      } else if (process.env.YT_COOKIES_FILE && fs.existsSync(process.env.YT_COOKIES_FILE)) ytCookiePath = process.env.YT_COOKIES_FILE;
+    }
+  } catch (e) { console.error('[youtube] cookies failed:', String(e.message).slice(0, 100)); ytCookiePath = ''; }
+  if (ytCookiePath) {
+    // yt-dlp rewrites the cookies file, so it works on a private copy
+    const cp = path.join(os.tmpdir(), 'yt-cookies-run-' + crypto.randomBytes(3).toString('hex') + '.txt');
+    try { fs.copyFileSync(ytCookiePath, cp); a.push('--cookies', cp); setTimeout(() => fs.rm(cp, { force: true }, () => {}), 600000).unref(); } catch (e) { /* no cookies */ }
+  }
+  if (YT_PROXY) a.push('--proxy', YT_PROXY);
+  return a;
+}
+async function prepareYoutube(item, d, s) {
+  const vid = ytExtractId(item.url) || crypto.createHash('sha1').update(item.url).digest('hex').slice(0, 12);
+  const name = 'yt' + vid.slice(0, 12);
+  const key = d + '/' + name;
+  if (mediaDone[key]) return { name };
+  if (!FFMPEG) throw new Error('ffmpeg missing: youtube audio cannot be converted');
+  const dl = Date.now() + MEDIA_PREP_MS + 40000;
+  const tmp = path.join(os.tmpdir(), name + '-' + crypto.randomBytes(3).toString('hex'));
+  try {
+    announce(s, 'מוריד אודיו מיוטיוב');
+    await ytEnsure();
+    const ytArgs = ytExtraArgs();
+    await execFileP(YT_DLP, [
+      '-f', 'bestaudio/best',
+      '--no-playlist',
+      '--no-warnings',
+      ...ytArgs,
+      '-o', tmp + '.in',
+      item.url
+    ], { timeout: Math.max(15000, Math.min(dl - Date.now(), 240000)) });
+    if (!fs.existsSync(tmp + '.in') || fs.statSync(tmp + '.in').size < 1000) {
+      throw new Error('no playable file found');
+    }
+    announce(s, 'מחלץ אודיו');
+    await ffmpegRun([
+      '-i', tmp + '.in',
+      '-vn',
+      ...tArg(YT_MAX_SEC),
+      '-af', PHONE_AF,
+      '-ar', '8000',
+      '-ac', '1',
+      '-c:a', 'pcm_s16le',
+      '-f', 'wav',
+      tmp + '.wav'
+    ], { timeout: Math.max(5000, dl - Date.now()), limit: YT_MAX_SEC, s });
+    const buf = fs.readFileSync(tmp + '.wav');
+    if (FFMPEG && PLAYER_ON) return { wav: buf, title: shortName(item.title) };
+    announce(s, 'מכין את הקובץ להשמעה');
+    await upload(name, buf, dl, d, Math.max(60000, dl - Date.now()));
+    mediaDone[key] = true;
+    return { name };
+  } catch (e) {
+    if (isBudget(e)) throw e;
+    throw new Error('no playable file found (' + String(e.message || e).slice(0, 100) + ')');
+  } finally {
+    for (const x of ['.in', '.wav']) fs.rm(tmp + x, { force: true }, () => {});
+  }
 }
 function startFound(s, n) {
   const item = ((s && s.found) || [])[Number(n) - 1];
@@ -2497,14 +2647,7 @@ function del(name, d) {
   http(YM + 'FileAction?token=' + encodeURIComponent(TOKEN) + '&action=delete&what=' + encodeURIComponent(yp(name, d)), {}, 8000).catch(() => {});
 }
 
-const PAGE = (title, body) => '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + title + '</title><style>body{font-family:Arial,sans-serif;max-width:680px;margin:32px auto;padding:0 16px;line-height:1.6;color:#222}</style></head><body>' + body + '</body></html>';
-app.get('/', (q, r) => {
-  r.set('Access-Control-Allow-Origin', '*');
-  r.type('html').send(PAGE('kav-ai', '<h1>kav-ai</h1><p>kav-ai is a private voice assistant for a phone line. It answers questions by voice and, for its owner only, can work with the owner\'s own Gmail and Google Drive.</p><p><a href="/privacy">Privacy Policy</a></p><p>ok</p>'));
-});
-app.get('/privacy', (q, r) => {
-  r.type('html').send(PAGE('kav-ai Privacy Policy', '<h1>Privacy Policy</h1><p>kav-ai is a personal, single-user application. It is used only by its owner and is not offered to the public.</p><h2>Data we access</h2><p>With the owner\'s explicit authorization, the app can read and manage the owner\'s own Gmail messages and Google Drive files, only in response to the owner\'s own requests made through the phone line.</p><h2>How data is used</h2><p>Data is used only to carry out the owner\'s requests (for example, reading or summarizing an email, or finding a file). It is not sold, shared with third parties, or used for advertising. Content is processed by AI services solely to produce the answer the owner asked for.</p><h2>Storage</h2><p>The app does not keep a copy of Gmail or Drive content. Conversation history for the owner may be stored on the owner\'s own phone-system account.</p>'));
-});
+app.get('/', (q, r) => { r.set('Access-Control-Allow-Origin', '*'); r.send('ok'); });
 
 // ---------- shared helpers of the call flow ----------
 const idOf = q => String(q.ApiCallId || 'x').replace(/[^a-zA-Z0-9]/g, '').slice(-24) || 'x';
