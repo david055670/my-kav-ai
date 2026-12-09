@@ -2497,7 +2497,14 @@ function del(name, d) {
   http(YM + 'FileAction?token=' + encodeURIComponent(TOKEN) + '&action=delete&what=' + encodeURIComponent(yp(name, d)), {}, 8000).catch(() => {});
 }
 
-app.get('/', (q, r) => { r.set('Access-Control-Allow-Origin', '*'); r.send('ok'); });
+const PAGE = (title, body) => '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + title + '</title><style>body{font-family:Arial,sans-serif;max-width:680px;margin:32px auto;padding:0 16px;line-height:1.6;color:#222}</style></head><body>' + body + '</body></html>';
+app.get('/', (q, r) => {
+  r.set('Access-Control-Allow-Origin', '*');
+  r.type('html').send(PAGE('kav-ai', '<h1>kav-ai</h1><p>kav-ai is a private voice assistant for a phone line. It answers questions by voice and, for its owner only, can work with the owner\'s own Gmail and Google Drive.</p><p><a href="/privacy">Privacy Policy</a></p><p>ok</p>'));
+});
+app.get('/privacy', (q, r) => {
+  r.type('html').send(PAGE('kav-ai Privacy Policy', '<h1>Privacy Policy</h1><p>kav-ai is a personal, single-user application. It is used only by its owner and is not offered to the public.</p><h2>Data we access</h2><p>With the owner\'s explicit authorization, the app can read and manage the owner\'s own Gmail messages and Google Drive files, only in response to the owner\'s own requests made through the phone line.</p><h2>How data is used</h2><p>Data is used only to carry out the owner\'s requests (for example, reading or summarizing an email, or finding a file). It is not sold, shared with third parties, or used for advertising. Content is processed by AI services solely to produce the answer the owner asked for.</p><h2>Storage</h2><p>The app does not keep a copy of Gmail or Drive content. Conversation history for the owner may be stored on the owner\'s own phone-system account.</p>'));
+});
 
 // ---------- shared helpers of the call flow ----------
 const idOf = q => String(q.ApiCallId || 'x').replace(/[^a-zA-Z0-9]/g, '').slice(-24) || 'x';
