@@ -13,7 +13,7 @@
 //  גוגל צאט  GCHAT=off מכבה את כלי הצאט (google-chat.js) | GCHAT_SEARCH_SPACES (15) כמה צאטים אחרונים החיפוש סורק | GCHAT_SEARCH_PAGES (2) כמה עמודים של 100 הודעות בכל צאט
 //            הרשאות OAuth נדרשות: chat.spaces.readonly, chat.messages, chat.messages.reactions (ולהפעיל Google Chat API בפרויקט)
 //  שלב 8  PROG_SAY=off מכבה דיווח רבעים בקו
-//  יוטיוב  YOUTUBE=off מכבה חיפוש והשמעה מיוטיוב | YT_DLP_PATH (yt-dlp) נתיב לבינארי yt-dlp אם אינו ב-PATH | YOUTUBE_MAX_MIN הגבלת אורך השמעה בדקות | YT_COOKIES_B64 (קובץ עוגיות ב-base64) | YT_PROXY (פרוקסי, למשל http://user:pass@host:port) | YT_DLP_AUTO=off מכבה הורדה אוטומטית של yt-dlp (ברירת מחדל: יורד לבד בעליית השרת)
+//  יוטיוב  YOUTUBE=off מכבה חיפוש והשמעה מיוטיוב | YT_DLP_PATH (yt-dlp) נתיב לבינארי yt-dlp אם אינו ב-PATH | YOUTUBE_MAX_MIN הגבלת אורך השמעה בדקות | YOUTUBE_API_KEY (מפתח רשמי של יוטיוב לחיפוש; YOUTUBE_REGION=IL, YOUTUBE_LANG=he) | YT_COOKIES_B64 (קובץ עוגיות ב-base64) | YT_PROXY (פרוקסי, למשל http://user:pass@host:port) | YT_DLP_AUTO=off מכבה הורדה אוטומטית של yt-dlp (ברירת מחדל: יורד לבד בעליית השרת)
 // ============================================================================================================
 
 const express = require('express');
@@ -42,7 +42,7 @@ const HAS_SEARCH = GROQ_KEYS.length > 0;
 const JAMENDO_ID = String(process.env.JAMENDO_CLIENT_ID || '').trim();
 const JAMENDO_BASE = process.env.JAMENDO_BASE || 'https://api.jamendo.com/v3.0';
 // songs can be searched with Jamendo or, as a backup, with the web search of Groq
-const HAS_FOUND = !!JAMENDO_ID || HAS_SEARCH;
+const HAS_FOUND = !!JAMENDO_ID || HAS_SEARCH || !!String(process.env.YOUTUBE_API_KEY || '').trim();
 // ---------- Google Drive: reading and playing files, and "save the podcast to my Drive" ----------
 // OAuth of your own Google account (a service account has no storage of its own in a personal Drive):
 // GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET + GOOGLE_REFRESH_TOKEN (the scope drive is needed to read and play the files of the Drive)
@@ -2135,7 +2135,7 @@ async function searchMedia(s, query, deadline, sort) {
       if (!GROQ_KEYS.length) return { error: 'search unavailable', detail: 'jamendo ' + String(e.message).slice(0, 150) };
     }
   }
-  if (YT_ON && GROQ_KEYS.length) {
+  if (YT_ON && (GROQ_KEYS.length || YT_KEY)) {
     try {
       const ytItems = await youtubeSearch(query, sort, deadline);
       if (ytItems.length) {
@@ -2223,12 +2223,65 @@ function ytExtractId(u) {
   return m ? m[1] : '';
 }
 
+// official YouTube Data API v3 (YOUTUBE_API_KEY): real video ids and titles. A search costs 100 units of the free 10,000 per day; when the quota ends, Groq is used until the next hour
+const YT_KEY = String(process.env.YOUTUBE_API_KEY || '').trim();
+const YT_REGION = String(process.env.YOUTUBE_REGION || 'IL').trim().toUpperCase().slice(0, 2);
+const YT_LANG = String(process.env.YOUTUBE_LANG || 'he').trim().toLowerCase().slice(0, 5);
+let ytApiDownUntil = 0;
+async function youtubeApiSearch(query, sort, deadline) {
+  const so = String(sort || '').toLowerCase();
+  let u;
+  if (!query && so !== 'new') {
+    // nothing to search for: the most popular music videos (costs 1 unit)
+    u = new URL('https://www.googleapis.com/youtube/v3/videos');
+    u.searchParams.set('part', 'snippet');
+    u.searchParams.set('chart', 'mostPopular');
+    u.searchParams.set('videoCategoryId', '10');
+    u.searchParams.set('regionCode', YT_REGION);
+  } else {
+    u = new URL('https://www.googleapis.com/youtube/v3/search');
+    u.searchParams.set('part', 'snippet');
+    u.searchParams.set('type', 'video');
+    u.searchParams.set('q', query || 'music');
+    u.searchParams.set('order', so === 'new' ? 'date' : so === 'popular' ? 'viewCount' : 'relevance');
+    u.searchParams.set('regionCode', YT_REGION);
+    u.searchParams.set('relevanceLanguage', YT_LANG);
+    u.searchParams.set('safeSearch', 'moderate');
+  }
+  u.searchParams.set('maxResults', '6');
+  const r = await http(u.toString(), { headers: { 'x-goog-api-key': YT_KEY } }, 15000, deadline);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const e = new Error('youtube api ' + r.status + ' ' + JSON.stringify((j && j.error && (j.error.errors || j.error.message)) || j).slice(0, 150));
+    e.status = r.status;
+    throw e;
+  }
+  const out = [];
+  for (const x of j.items || []) {
+    const vid = typeof x.id === 'string' ? x.id : (x.id && x.id.videoId) || '';
+    const title = decodeEntities(String((x.snippet && x.snippet.title) || '')).replace(/\s+/g, ' ').trim().slice(0, 100);
+    if (/^[A-Za-z0-9_-]{11}$/.test(vid) && title) out.push({ title, url: 'https://www.youtube.com/watch?v=' + vid, src: 'youtube' });
+  }
+  return out;
+}
+
 async function youtubeSearch(query, sort, deadline) {
   const q = String(query || '').trim().slice(0, 200);
   const so = String(sort || '').toLowerCase();
   const prompt = q
     ? 'Search YouTube for "' + q + '"' + (so === 'new' ? ' (newest)' : so === 'popular' ? ' (most popular)' : '') + '. Return up to 6 items with {"title": "video title", "url": "https://www.youtube.com/watch?v=ID"}.'
     : 'Search YouTube for ' + (so === 'new' ? 'newest music videos' : 'top trending music') + '. Return up to 6 items with {"title": "video title", "url": "https://www.youtube.com/watch?v=ID"}.';
+  if (YT_KEY && Date.now() > ytApiDownUntil) {
+    try {
+      const r = await youtubeApiSearch(q, so, deadline);
+      if (r.length) return r;
+    } catch (e) {
+      if (isBudget(e)) throw e;
+      // quota ended or key rejected: Groq takes over for an hour
+      if (e.status === 403 || e.status === 400 || e.status === 429) ytApiDownUntil = Date.now() + 3600000;
+      console.error('[youtube] official api failed, using web search:', String(e.message).slice(0, 200));
+    }
+  }
   if (!GROQ_KEYS.length) return [];
   const t = await groqText(MEDIA_JSON_SYS + prompt, q || 'youtube music', deadline, 35000);
   const out = [];
