@@ -2838,6 +2838,7 @@ async function chatPull(deadline) {
     try { j = JSON.parse(t); } catch (e) { throw new Error('the script answered with a page and not data (' + r.status + '): check that it is deployed as a web app for Anyone'); }
     if (j && j.error) throw new Error('the script says: ' + String(j.error).slice(0, 80));
     const st = chatInStore(j);
+    if (j && Array.isArray(j.errors) && j.errors.length) console.log('[chat] script errors:', j.errors.map(x => String(x).slice(0, 140)).join(' | '));
     console.log('[chat] pulled', st.spaces, 'chats,', st.msgs, 'messages');
     return '';
   } catch (e) {
