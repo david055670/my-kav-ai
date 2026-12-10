@@ -14,7 +14,7 @@
 //            הרשאות OAuth נדרשות: chat.spaces.readonly, chat.messages, chat.messages.reactions (ולהפעיל Google Chat API בפרויקט)
 //  שלב 8  PROG_SAY=off מכבה דיווח רבעים בקו
 //  כלים    OPEN_ACCESS=on פותח את כל הכלים (ג׳ימייל, דרייב ועוד) לכל מתקשר בלי קוד אישי (ברירת מחדל: כבוי) | DL_PARALLEL (2) הורדות במקביל | MAIL_ATT_MAX_MB (18) גודל מקסימלי של קובץ מצורף במייל
-//  יוטיוב  YOUTUBE=off מכבה חיפוש והשמעה מיוטיוב | YT_DLP_PATH (yt-dlp) נתיב לבינארי yt-dlp אם אינו ב-PATH | YOUTUBE_MAX_MIN הגבלת אורך השמעה בדקות | YOUTUBE_API_KEY (מפתח רשמי של יוטיוב לחיפוש; YOUTUBE_REGION=IL, YOUTUBE_LANG=he) | YT_VIDEO_HEIGHT (איכות סרטון שנשמר בדרייב, 720) | YT_SAVE_MAX_MIN (אורך מקסימלי לשמירה בדרייב) | YT_COOKIES_B64 (קובץ עוגיות ב-base64) | YT_PROXY (פרוקסי, למשל http://user:pass@host:port) | YT_EXTRA_ARGS (ארגומנטים נוספים ל-yt-dlp, מופרדים ברווחים, לניסויים) | CHAT_IN_SECRET (סוד משותף לצאט) | CHAT_SCRIPT_URL (כתובת ה-Web App של סקריפט הצאט, ראו chat-sync.gs) | CHAT_OLD=on (משאיר גם את כלי הצאט הישנים) | YOUTUBE_PLAY=on|off (השמעה והורדה מיוטיוב; כבוי כברירת מחדל, ונדלק לבד כש-YT_PROXY מוגדר) | PIPED=off מכבה את ההורדה דרך שרתי Piped ציבוריים | PIPED_INSTANCES (כתובות api של Piped, מופרדות ברווח; ברירת מחדל: הרשימה הרשמית) | YT_BLOCK_MIN (כמה דקות לא מנסים yt-dlp אחרי חסימת בוט, 30) | WARP_CONF_B64 (base64 של wgcf-profile.conf: פרוקסי חינמי של Cloudflare WARP דרך wireproxy, ניסיוני) | WARP=off | WARP_PORT (40000) | YT_DLP_AUTO=off מכבה הורדה אוטומטית של yt-dlp (ברירת מחדל: יורד לבד בעליית השרת)
+//  יוטיוב  YOUTUBE=off מכבה חיפוש והשמעה מיוטיוב | YT_DLP_PATH (yt-dlp) נתיב לבינארי yt-dlp אם אינו ב-PATH | YOUTUBE_MAX_MIN הגבלת אורך השמעה בדקות | YOUTUBE_API_KEY (מפתח רשמי של יוטיוב לחיפוש; YOUTUBE_REGION=IL, YOUTUBE_LANG=he) | YT_VIDEO_HEIGHT (איכות סרטון שנשמר בדרייב, 720) | YT_SAVE_MAX_MIN (אורך מקסימלי לשמירה בדרייב) | YT_COOKIES_B64 (קובץ עוגיות ב-base64) | YT_PROXY (פרוקסי, למשל http://user:pass@host:port) | YT_EXTRA_ARGS (ארגומנטים נוספים ל-yt-dlp, מופרדים ברווחים, לניסויים) | CHAT_IN_SECRET (סוד משותף לצאט) | CHAT_SCRIPT_URL (כתובת ה-Web App של סקריפט הצאט, ראו chat-sync.gs) | CHAT_OLD=on (משאיר גם את כלי הצאט הישנים) | YOUTUBE_PLAY=on|off (השמעה והורדה מיוטיוב; כבוי כברירת מחדל, ונדלק לבד כש-YT_PROXY מוגדר) | PIPED=off מכבה את ההורדה דרך שרתי Piped ציבוריים | PIPED_INSTANCES (כתובות api של Piped, מופרדות ברווח; ברירת מחדל: הרשימה הרשמית) | YT_BLOCK_MIN (כמה דקות לא מנסים yt-dlp אחרי חסימת בוט, 30) | YT_DLP_AUTO=off מכבה הורדה אוטומטית של yt-dlp (ברירת מחדל: יורד לבד בעליית השרת)
 // ============================================================================================================
 
 const express = require('express');
@@ -47,9 +47,7 @@ const JAMENDO_BASE = process.env.JAMENDO_BASE || 'https://api.jamendo.com/v3.0';
 // YouTube switches (read early: buildSys runs when the file loads)
 const YT_ON = String(process.env.YOUTUBE || '').trim().toLowerCase() !== 'off';
 // playing and downloading from YouTube needs an IP that YouTube does not block (cloud hosts are blocked): off by default, on when YT_PROXY is set or YOUTUBE_PLAY=on. Information through the official API (youtube_info) does not need it.
-const WARP_RAW = String(process.env.WARP_CONF_B64 ? Buffer.from(String(process.env.WARP_CONF_B64).replace(/\s+/g, ''), 'base64').toString('utf8') : (process.env.WARP_CONF || '')).replace(/\r/g, '');
-const WARP_ON = YT_ON && process.platform === 'linux' && /PrivateKey\s*=/.test(WARP_RAW) && String(process.env.WARP || '').trim().toLowerCase() !== 'off';
-const YT_PLAY_ON = YT_ON && (String(process.env.YOUTUBE_PLAY || '').trim().toLowerCase() === 'on' || (String(process.env.YOUTUBE_PLAY || '').trim().toLowerCase() !== 'off' && (!!String(process.env.YT_PROXY || '').trim() || WARP_ON)));
+const YT_PLAY_ON = YT_ON && (String(process.env.YOUTUBE_PLAY || '').trim().toLowerCase() === 'on' || (String(process.env.YOUTUBE_PLAY || '').trim().toLowerCase() !== 'off' && !!String(process.env.YT_PROXY || '').trim()));
 const HAS_YTINFO = YT_ON && !!String(process.env.YOUTUBE_API_KEY || '').trim();
 // Google Chat messages that a Google Apps Script sends here (works for a personal Google account): CHAT_IN_SECRET turns it on
 const CHATIN_SECRET = String(process.env.CHAT_IN_SECRET || '').trim();
@@ -2207,7 +2205,6 @@ async function findMediaUrls(title, deadline) {
   return parseList(t).map(x => String((x && x.url) || '').trim()).filter(u => /^https?:\/\//i.test(u)).slice(0, 4);
 }
 async function prepareFound(item, d, s) {
-  console.log('[media] preparing:', String(item.title || '').slice(0, 50), '| source:', item.src || '?', '|', /youtube|youtu\.be/i.test(String(item.url || '')) ? 'youtube' : (item.url ? 'direct link' : 'no link'), '| proxy:', YT_PROXY ? 'on' : 'off');
   if (item.src === 'youtube' || /(?:youtube\.com|youtu\.be)\//i.test(String(item.url || ''))) {
     return await prepareYoutube(item, d, s);
   }
@@ -2215,12 +2212,11 @@ async function prepareFound(item, d, s) {
   const tried = new Set();
   const attempt = async url => { tried.add(url); return prepareMedia({ n: item.title, u: url }, d, dl, s); };
   if (item.url) { try { return await attempt(item.url); } catch (e) { if (isBudget(e) || e.blocked) throw e; console.error('found file failed:', String(e.message).slice(0, 120)); } }
-  if (item.src === 'jamendo' || !GROQ_KEYS.length) { console.error('[media] no file: ' + (item.src === 'jamendo' ? 'the Jamendo link did not play' : 'no GROQ_API_KEYS for a second search')); throw new Error('no playable file found'); }
+  if (item.src === 'jamendo' || !GROQ_KEYS.length) throw new Error('no playable file found');
   for (const u of await findMediaUrls(item.title, dl)) {
     if (tried.has(u)) continue;
     try { return await attempt(u); } catch (e) { if (isBudget(e) || e.blocked) throw e; console.error('found file failed:', String(e.message).slice(0, 120)); }
   }
-  console.error('[media] no file: the second search found no working link (' + tried.size + ' tried)');
   throw new Error('no playable file found');
 }
 // ---------- YouTube: search and play on the phone line ----------
@@ -2449,116 +2445,7 @@ let ytSearchNoteAt = 0;
 function ytSearchNote(msg) { console.log('[youtube]', msg); }
 
 // cookies (YT_COOKIES_B64 = a base64 of cookies.txt, or YT_COOKIES_FILE = a path) and an optional proxy (YT_PROXY) help against the blocking of cloud servers by YouTube
-let YT_PROXY = String(process.env.YT_PROXY || '').trim();
-
-// ---- free proxy through Cloudflare WARP (experimental): wireproxy (WireGuard in user space, no root) opens a local SOCKS5 port, and yt-dlp goes out through it.
-// WARP_CONF_B64 = base64 of the wgcf-profile.conf file (or WARP_CONF = the text itself). WARP=off turns it off. If YouTube blocks it too, the proxy is dropped and the old behavior stays.
-const WARP_PORT = Math.min(65000, Math.max(1024, parseInt(process.env.WARP_PORT, 10) || 40000));
-const WIREPROXY_URL = process.env.WIREPROXY_URL || 'https://github.com/pufferffish/wireproxy/releases/latest/download/wireproxy_linux_' + (process.arch === 'arm64' ? 'arm64' : 'amd64') + '.tar.gz';
-let warpProc = null;
-function warpConfig(endpoint) {
-  const sec = {};
-  let cur = '';
-  for (const raw of WARP_RAW.split('\n')) {
-    const l = raw.trim();
-    const h = /^\[(\w+)\]$/.exec(l);
-    if (h) { cur = h[1].toLowerCase(); sec[cur] = sec[cur] || {}; continue; }
-    const kv = /^(\w+)\s*=\s*(.+)$/.exec(l);
-    if (kv && cur) sec[cur][kv[1].toLowerCase()] = kv[2].trim();
-  }
-  const i = sec.interface || {}, pe = sec.peer || {};
-  const v4 = v => String(v || '').split(',').map(x => x.trim()).filter(x => /^\d+\.\d+\.\d+\.\d+/.test(x));
-  if (!i.privatekey || !pe.publickey || !pe.endpoint) throw new Error('WARP_CONF is missing PrivateKey, PublicKey or Endpoint');
-  const addr = v4(i.address)[0];
-  if (!addr) throw new Error('WARP_CONF has no IPv4 Address');
-  return '[Interface]\nPrivateKey = ' + i.privatekey + '\nAddress = ' + addr + '\nDNS = ' + (v4(i.dns)[0] || '1.1.1.1') + '\n' + (i.mtu ? 'MTU = ' + i.mtu + '\n' : '')
-    + '\n[Peer]\nPublicKey = ' + pe.publickey + '\nEndpoint = ' + (endpoint || pe.endpoint) + '\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n'
-    + '\n[Socks5]\nBindAddress = 127.0.0.1:' + WARP_PORT + '\n';
-}
-let warpBin = '';
-const warpState = { dir: '', endpoint: '' };
-function warpKill() { try { warpProc && warpProc.kill(); } catch (e) { /* ignore */ } warpProc = null; }
-// starts wireproxy with one endpoint; true when the tunnel really passes traffic (checked with a request to Cloudflare through the local SOCKS5 port)
-async function warpTry(dir, endpoint) {
-  warpKill();
-  const conf = path.join(dir, 'wp.conf');
-  fs.writeFileSync(conf, warpConfig(endpoint), { mode: 0o600 });
-  warpProc = spawn(warpBin, ['-c', conf], { stdio: ['ignore', 'pipe', 'pipe'] });
-  const me = warpProc;
-  let wlog = '';
-  const keep = d => { wlog = (wlog + d).slice(-500); };
-  me.stdout.on('data', keep); me.stderr.on('data', keep);
-  me.on('exit', c => { if (warpProc === me) { console.error('[warp] wireproxy exited (' + c + ') ' + wlog.replace(/\s+/g, ' ').slice(-200)); warpProc = null; if (YT_PROXY === 'socks5h://127.0.0.1:' + WARP_PORT) YT_PROXY = ''; } });
-  const net = require('net');
-  let up = false;
-  for (let k = 0; k < 20 && !up && warpProc === me; k++) {
-    await new Promise(res => { const c = net.connect(WARP_PORT, '127.0.0.1'); c.once('connect', () => { up = true; c.destroy(); res(); }); c.once('error', () => { c.destroy(); setTimeout(res, 500); }); });
-  }
-  if (!up) { console.error('[warp] the local proxy did not start. ' + wlog.replace(/\s+/g, ' ').slice(-160)); return false; }
-  for (let k = 0; k < 2; k++) {
-    try {
-      const o = await execFileP('curl', ['-sS', '-m', '10', '-x', 'socks5h://127.0.0.1:' + WARP_PORT, 'https://www.cloudflare.com/cdn-cgi/trace'], { timeout: 15000, maxBuffer: 1 << 16 });
-      const w = /warp=(\w+)/.exec(String(o.stdout));
-      console.log('[warp] tunnel works via ' + endpoint + (w ? ' (warp=' + w[1] + ')' : ''));
-      return true;
-    } catch (e) {
-      if (e.code === 'ENOENT') { console.log('[warp] curl is missing, skipping the tunnel check'); return true; }
-      if (k === 1) console.error('[warp] no traffic through ' + endpoint + ': ' + String(e.stderr || e.message).replace(/\s+/g, ' ').slice(0, 120) + ' | wireproxy: ' + wlog.replace(/\s+/g, ' ').slice(-160));
-    }
-  }
-  return false;
-}
-async function warpStart() {
-  if (!WARP_ON || YT_PROXY) return;
-  console.log('[warp] starting');
-  try {
-    const dir = path.join(os.tmpdir(), 'wireproxy-' + crypto.randomBytes(3).toString('hex'));
-    fs.mkdirSync(dir, { recursive: true });
-    warpConfig(); // validates the settings
-    console.log('[warp] downloading wireproxy...');
-    const r = await fetch(WIREPROXY_URL, { redirect: 'follow', signal: AbortSignal.timeout(90000) });
-    if (!r.ok) throw new Error('wireproxy download ' + r.status);
-    const buf = Buffer.from(await r.arrayBuffer());
-    if (buf.length < 100000) throw new Error('wireproxy download too small');
-    console.log('[warp] wireproxy downloaded (' + Math.round(buf.length / 1024) + ' KB)');
-    fs.writeFileSync(path.join(dir, 'wp.tgz'), buf);
-    await execFileP('tar', ['-xzf', path.join(dir, 'wp.tgz'), '-C', dir], { timeout: 30000 });
-    warpBin = path.join(dir, 'wireproxy');
-    fs.chmodSync(warpBin, 0o755);
-    // the endpoint of the settings first, then other UDP ports that WARP listens on (a host may block only some of them)
-    const base = /^\[?([^\]\s]+?)\]?:(\d+)$/.exec(warpConfig().match(/Endpoint = (.+)/)[1]);
-    const host = base ? base[1] : '';
-    const ends = [...new Set([process.env.WARP_ENDPOINT, host && host + ':500', base && base[0], host && host + ':4500', host && host + ':1701'].filter(Boolean))];
-    let ok = '';
-    for (const ep of ends) { if (await warpTry(dir, ep)) { ok = ep; break; } }
-    if (ok) { warpState.dir = dir; warpState.endpoint = ok; }
-    if (!ok) { console.error('[warp] the tunnel passes no traffic on any port: this host probably blocks UDP to Cloudflare. WARP is not used.'); warpKill(); return; }
-    const proxy = 'socks5h://127.0.0.1:' + WARP_PORT;
-    // the proxy is used from now on; it is dropped only if YouTube answers the probe with a clear bot check
-    YT_PROXY = proxy;
-    console.log('[warp] the proxy is on. Probing YouTube through it (up to 2 videos)');
-    await ytEnsure();
-    const verdicts = [];
-    let okProbe = false;
-    for (const v of ['dQw4w9WgXcQ', 'jNQXAC9IJRQ']) {
-      try {
-        const o = await execFileP(YT_DLP, ['--proxy', proxy, '--no-warnings', '--no-playlist', '--skip-download', '--print', '%(duration)s', 'https://www.youtube.com/watch?v=' + v], { timeout: 60000, maxBuffer: 1 << 20 });
-        verdicts.push(v + ' ok:' + String(o.stdout).trim().slice(0, 20));
-        okProbe = true;
-        break;
-      } catch (e) { verdicts.push(v + ' fail:' + String(e.stderr || e.message || '').replace(/\s+/g, ' ').slice(-200)); }
-    }
-    const all = verdicts.join(' | ');
-    if (okProbe) console.log('[warp] YouTube accepts the WARP proxy: download and play through it are on. ' + all.slice(0, 80));
-    else if (YT_SIGNIN_RE.test(all)) { YT_PROXY = ''; console.error('[warp] YouTube blocks WARP too (bot check): the proxy is not used. ' + all.slice(0, 300)); warpKill(); }
-    else console.error('[warp] the probe was not a bot check, so the proxy stays on: ' + all.slice(0, 300));
-  } catch (e) {
-    console.error('[warp] failed:', String(e.message).slice(0, 220));
-    warpKill();
-  }
-}
-if (WARP_ON) setTimeout(() => { warpStart(); }, 7000).unref();
-process.on('exit', () => { try { warpProc && warpProc.kill(); } catch (e) { /* ignore */ } });
+const YT_PROXY = String(process.env.YT_PROXY || '').trim();
 const YT_EXTRA = String(process.env.YT_EXTRA_ARGS || '').trim().split(/\s+/).filter(x => x && /^[\w:=,.\-\/@]+$/.test(x));
 let ytCookiePath = '';
 function ytExtraArgs(noCookies) {
@@ -2589,7 +2476,7 @@ const YT_VARIANTS = YT_EXTRA.length ? [[]] : [[], ['--extractor-args', 'youtube:
 const ytVariantArgs = v => v.filter(x => x !== '@nocookies');
 const YT_SIGNIN_RE = /Please sign in|Sign in to confirm|not a bot|exporting-youtube-cookies/i;
 let ytGoodVariant = 0;
-async function withYtClientsOnce(fn) {
+async function withYtClients(fn) {
   let last;
   for (let k = 0; k < YT_VARIANTS.length; k++) {
     const i = (ytGoodVariant + k) % YT_VARIANTS.length, label = YT_VARIANTS[i].join(' ') || 'default';
@@ -2599,39 +2486,11 @@ async function withYtClientsOnce(fn) {
       return r;
     } catch (e) {
       last = e;
-      const why0 = String(e.stderr || e.message || e);
-      const is403 = /HTTP Error 403|unable to download video data|Forbidden|needs to be reloaded|Failed to extract any player response|downloaded file is empty/i.test(why0);
-      if (!YT_SIGNIN_RE.test(why0) && !is403) throw e;
-      console.error('[youtube] ' + (is403 ? 'a block (403, reload or empty file)' : 'bot check') + ' with client variant "' + label + '"' + (k + 1 < YT_VARIANTS.length ? ', trying the next one' : ''));
+      if (!YT_SIGNIN_RE.test(String(e.stderr || e.message || e))) throw e;
+      console.error('[youtube] bot check with client variant "' + label + '"' + (k + 1 < YT_VARIANTS.length ? ', trying the next one' : ''));
     }
   }
   throw last;
-}
-// when every client variant fails with a bot check or a 403 while the WARP proxy is used, the tunnel is restarted (maybe with another exit address) and the attempt is repeated once.
-// at most one restart every WARP_RESTART_MIN minutes (default 5), so that Cloudflare is not flooded
-const WARP_RESTART_MS = (parseInt(process.env.WARP_RESTART_MIN, 10) || 5) * 60000;
-let warpRestartAt = 0, warpRestarting = null;
-const warpActive = () => !!warpProc && YT_PROXY === 'socks5h://127.0.0.1:' + WARP_PORT && !!warpState.dir;
-async function warpRestart() {
-  if (warpRestarting) return warpRestarting;
-  warpRestarting = (async () => {
-    warpRestartAt = Date.now();
-    console.log('[warp] restarting the tunnel after a YouTube block');
-    const ok = await warpTry(warpState.dir, warpState.endpoint);
-    if (!ok) { console.error('[warp] restart failed: the tunnel does not pass traffic, the proxy is turned off'); YT_PROXY = ''; warpKill(); }
-    return ok;
-  })().finally(() => { warpRestarting = null; });
-  return warpRestarting;
-}
-async function withYtClients(fn) {
-  try { return await withYtClientsOnce(fn); }
-  catch (e) {
-    const why = String(e.stderr || e.message || e);
-    if (!(YT_SIGNIN_RE.test(why) || /HTTP Error 403|unable to download video data|Forbidden|needs to be reloaded|Failed to extract any player response|downloaded file is empty/i.test(why))) throw e;
-    if (!warpActive() || Date.now() - warpRestartAt < WARP_RESTART_MS) throw e;
-    if (!(await warpRestart())) throw e;
-    return await withYtClientsOnce(fn);
-  }
 }
 // ---- Piped: a public YouTube front end whose servers talk to YouTube instead of this server (YouTube blocks the IP of cloud hosts, so yt-dlp from here usually fails). Best effort: public instances come and go. ----
 // PIPED=off turns it off | PIPED_INSTANCES = api addresses separated by spaces or commas (otherwise the official list is read) | YT_BLOCK_MIN = minutes without trying yt-dlp after a bot check (30)
@@ -2781,9 +2640,8 @@ async function prepareYoutube(item, d, s) {
   const tmp = path.join(os.tmpdir(), name + '-' + crypto.randomBytes(3).toString('hex'));
   try {
     announce(s, 'מוריד אודיו מיוטיוב');
-    console.log('[youtube] downloading audio: piped ' + (PIPED_ON ? 'on' : 'off') + ', proxy ' + (YT_PROXY ? 'on' : 'off') + (!YT_PROXY && ytBlockedUntil > Date.now() ? ', blocked after an earlier bot check (until ' + new Date(ytBlockedUntil).toLocaleTimeString('he-IL', { timeZone: 'Asia/Jerusalem' }) + ')' : ''));
     let inFile = tmp + '.in', viaPiped = null;
-    if (PIPED_ON && !YT_PROXY && ytExtractId(item.url)) {
+    if (PIPED_ON && ytExtractId(item.url)) {
       try { viaPiped = await pipedFetchAudio(ytExtractId(item.url), tmp + '.pp'); inFile = viaPiped.file; }
       catch (e) { if (isBudget(e)) throw e; console.error('[piped] not used:', String(e.message).slice(0, 160)); }
     }
@@ -3091,7 +2949,6 @@ function downloadMediaTool(s, args) {
     url = f.url; title = title || f.title;
   }
   if (!urlOk(url)) return { error: 'a valid web address is needed', tell_user: 'צריך כתובת אינטרנט תקינה או מספר תוצאה מהחיפוש' };
-  if (!YT_PLAY_ON && ytExtractId(url)) console.log('[youtube] download refused: YouTube play/download is off (set YOUTUBE_PLAY=on, YT_PROXY, or WARP_CONF_B64)');
   if (!YT_PLAY_ON && ytExtractId(url)) return { error: 'downloading from youtube is not available now', tell_user: 'ההורדה מיוטיוב לא זמינה כרגע. אפשר לקבל מידע על הסרטון, או להוריד מאתר אחר' };
   if (dlBusy >= DL_PARALLEL) return { error: 'too many downloads are running', tell_user: 'כבר רצות כמה הורדות, נסה שוב בעוד כמה דקות' };
   const audio = String(args.format || '').toLowerCase() === 'audio';
@@ -3119,7 +2976,7 @@ function downloadMediaTool(s, args) {
       } else {
         const yid = ytExtractId(url);
         let viaPiped = null;
-        if (audio && PIPED_ON && !YT_PROXY && yid) {
+        if (audio && PIPED_ON && yid) {
           try { viaPiped = await pipedFetchAudio(yid, tmp); }
           catch (e) { console.error('[piped] not used:', String(e.message).slice(0, 160)); }
         }
@@ -4923,7 +4780,6 @@ app.listen(process.env.PORT || 3000, () => {
   // one-time configuration report (no secrets are printed)
   const on = x => (x ? 'כן' : 'לא');
   console.log('[diag] הגדרות: gemini-keys ' + KEYS.length + ', tts-keys ' + TTS_KEYS.length + ', groq ' + GROQ_KEYS.length + ', ffmpeg ' + on(FFMPEG) + ', jamendo ' + on(JAMENDO_ID));
-  console.log('[diag] WARP: ' + (WARP_ON ? 'מוגדר, יופעל כמה שניות אחרי העלייה (חפש שורות [warp])' : (process.env.WARP_CONF_B64 || process.env.WARP_CONF) ? 'יש הגדרה אבל היא לא תקינה, או WARP=off, או YOUTUBE=off (חסר PrivateKey?)' : 'לא מוגדר (אין WARP_CONF_B64)'));
   console.log('[diag] יוטיוב: ' + (!YT_ON ? 'כבוי (YOUTUBE=off)' : HAS_YTINFO ? 'API רשמי מופעל (youtube_info)' : 'אין YOUTUBE_API_KEY: אין youtube_info, והחיפוש יעבור לחיפוש רשת (Groq)') + ', השמעה/הורדה: ' + (YT_PLAY_ON ? 'פעילה' : 'כבויה'));
   console.log('[diag] מודלים: text ' + TEXT_MODEL + (TEXT_FALLBACK ? ' (גיבוי ' + TEXT_FALLBACK + ')' : '') + ', tts ' + TTS_LIST.join(' , '));
   console.log('[diag] שלוחות: ראשית ' + EXT + ', היסטוריה ' + (HD || 'לא מוגדרת') + ', שירים ' + (SD || 'לא מוגדרת') + (process.env.SONGS_EXT ? '' : ' (ברירת מחדל: SONGS_EXT לא הוגדר)'));
