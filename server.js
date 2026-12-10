@@ -2387,7 +2387,8 @@ async function withYtClients(fn) {
 // PIPED=off turns it off | PIPED_INSTANCES = api addresses separated by spaces or commas (otherwise the official list is read) | YT_BLOCK_MIN = minutes without trying yt-dlp after a bot check (30)
 const PIPED_ON = String(process.env.PIPED || '').trim().toLowerCase() !== 'off';
 const PIPED_LIST_URL = 'https://piped-instances.kavin.rocks/';
-const PIPED_FALLBACK = ['https://pipedapi.kavin.rocks'];
+// the public list of Piped instances (from the Piped documentation); used when the live list cannot be read. Some of them are always down: the code skips the ones that fail.
+const PIPED_FALLBACK = ['https://pipedapi.kavin.rocks', 'https://pipedapi.leptons.xyz', 'https://pipedapi.nosebs.ru', 'https://pipedapi-libre.kavin.rocks', 'https://piped-api.privacy.com.de', 'https://pipedapi.adminforge.de', 'https://api.piped.yt', 'https://pipedapi.drgns.space', 'https://pipedapi.owo.si', 'https://pipedapi.ducks.party', 'https://piped-api.codespace.cz', 'https://pipedapi.reallyaweso.me', 'https://api.piped.private.coffee', 'https://pipedapi.darkness.services', 'https://pipedapi.orangenet.cc'];
 const PIPED_MAX_BYTES = 150 * 1048576;
 const YT_BLOCK_MS = (parseInt(process.env.YT_BLOCK_MIN, 10) || 30) * 60000;
 let ytBlockedUntil = 0;
