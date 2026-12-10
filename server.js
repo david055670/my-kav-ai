@@ -2207,6 +2207,7 @@ async function findMediaUrls(title, deadline) {
   return parseList(t).map(x => String((x && x.url) || '').trim()).filter(u => /^https?:\/\//i.test(u)).slice(0, 4);
 }
 async function prepareFound(item, d, s) {
+  console.log('[media] preparing:', String(item.title || '').slice(0, 50), '| source:', item.src || '?', '|', /youtube|youtu\.be/i.test(String(item.url || '')) ? 'youtube' : (item.url ? 'direct link' : 'no link'), '| proxy:', YT_PROXY ? 'on' : 'off');
   if (item.src === 'youtube' || /(?:youtube\.com|youtu\.be)\//i.test(String(item.url || ''))) {
     return await prepareYoutube(item, d, s);
   }
@@ -2214,11 +2215,12 @@ async function prepareFound(item, d, s) {
   const tried = new Set();
   const attempt = async url => { tried.add(url); return prepareMedia({ n: item.title, u: url }, d, dl, s); };
   if (item.url) { try { return await attempt(item.url); } catch (e) { if (isBudget(e) || e.blocked) throw e; console.error('found file failed:', String(e.message).slice(0, 120)); } }
-  if (item.src === 'jamendo' || !GROQ_KEYS.length) throw new Error('no playable file found');
+  if (item.src === 'jamendo' || !GROQ_KEYS.length) { console.error('[media] no file: ' + (item.src === 'jamendo' ? 'the Jamendo link did not play' : 'no GROQ_API_KEYS for a second search')); throw new Error('no playable file found'); }
   for (const u of await findMediaUrls(item.title, dl)) {
     if (tried.has(u)) continue;
     try { return await attempt(u); } catch (e) { if (isBudget(e) || e.blocked) throw e; console.error('found file failed:', String(e.message).slice(0, 120)); }
   }
+  console.error('[media] no file: the second search found no working link (' + tried.size + ' tried)');
   throw new Error('no playable file found');
 }
 // ---------- YouTube: search and play on the phone line ----------
@@ -2724,6 +2726,7 @@ async function prepareYoutube(item, d, s) {
   const tmp = path.join(os.tmpdir(), name + '-' + crypto.randomBytes(3).toString('hex'));
   try {
     announce(s, 'מוריד אודיו מיוטיוב');
+    console.log('[youtube] downloading audio: piped ' + (PIPED_ON ? 'on' : 'off') + ', proxy ' + (YT_PROXY ? 'on' : 'off') + (!YT_PROXY && ytBlockedUntil > Date.now() ? ', blocked after an earlier bot check (until ' + new Date(ytBlockedUntil).toLocaleTimeString('he-IL', { timeZone: 'Asia/Jerusalem' }) + ')' : ''));
     let inFile = tmp + '.in', viaPiped = null;
     if (PIPED_ON && ytExtractId(item.url)) {
       try { viaPiped = await pipedFetchAudio(ytExtractId(item.url), tmp + '.pp'); inFile = viaPiped.file; }
