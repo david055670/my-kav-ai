@@ -2291,6 +2291,8 @@ async function youtubeSearch(query, sort, deadline) {
   const prompt = q
     ? 'Search YouTube for "' + q + '"' + (so === 'new' ? ' (newest)' : so === 'popular' ? ' (most popular)' : '') + '. Return up to 6 items with {"title": "video title", "url": "https://www.youtube.com/watch?v=ID"}.'
     : 'Search YouTube for ' + (so === 'new' ? 'newest music videos' : 'top trending music') + '. Return up to 6 items with {"title": "video title", "url": "https://www.youtube.com/watch?v=ID"}.';
+  if (!YT_KEY) ytSearchNote('no YOUTUBE_API_KEY is set: the official search is skipped');
+  else if (Date.now() <= ytApiDownUntil) ytSearchNote('the official api is resting until ' + new Date(ytApiDownUntil).toLocaleTimeString('he-IL', { timeZone: 'Asia/Jerusalem', hour: '2-digit', minute: '2-digit' }) + ' (quota or key problem earlier)');
   if (YT_KEY && Date.now() > ytApiDownUntil) {
     try {
       const r = await youtubeApiSearch(q, so, deadline);
@@ -2302,23 +2304,39 @@ async function youtubeSearch(query, sort, deadline) {
       console.error('[youtube] official api failed, using web search:', String(e.message).slice(0, 200));
     }
   }
-  if (!GROQ_KEYS.length) return [];
-  const t = await groqText(MEDIA_JSON_SYS + prompt, q || 'youtube music', deadline, 35000);
-  const out = [];
-  const seen = new Set();
-  for (const x of parseList(t)) {
-    const title = String((x && x.title) || '').replace(/\s+/g, ' ').trim().slice(0, 100);
-    const rawUrl = String((x && x.url) || '').trim();
-    const vid = ytExtractId(rawUrl);
-    const url = vid ? 'https://www.youtube.com/watch?v=' + vid : (/^https?:\/\/(www\.)?(youtube\.com|youtu\.be)\//i.test(rawUrl) ? rawUrl : '');
-    if (title && url && !seen.has(url)) {
-      seen.add(url);
-      out.push({ title, url, src: 'youtube' });
+  let groqErr = null;
+  if (GROQ_KEYS.length) {
+    try {
+      const t = await groqText(MEDIA_JSON_SYS + prompt, q || 'youtube music', deadline, 35000);
+      const out = [];
+      const seen = new Set();
+      for (const x of parseList(t)) {
+        const title = String((x && x.title) || '').replace(/\s+/g, ' ').trim().slice(0, 100);
+        const rawUrl = String((x && x.url) || '').trim();
+        const vid = ytExtractId(rawUrl);
+        const url = vid ? 'https://www.youtube.com/watch?v=' + vid : (/^https?:\/\/(www\.)?(youtube\.com|youtu\.be)\//i.test(rawUrl) ? rawUrl : '');
+        if (title && url && !seen.has(url)) {
+          seen.add(url);
+          out.push({ title, url, src: 'youtube' });
+        }
+        if (out.length >= 6) break;
+      }
+      if (out.length) return out;
+    } catch (e) {
+      if (isBudget(e)) throw e;
+      groqErr = e;
+      console.error('[youtube] web search failed:', String(e.message).slice(0, 120));
     }
-    if (out.length >= 6) break;
   }
-  return out;
+  if (PIPED_ON && q) {
+    try { return await pipedSearch(q); }
+    catch (e) { if (isBudget(e)) throw e; console.error('[piped] search not used:', String(e.message).slice(0, 120)); }
+  }
+  if (groqErr) throw groqErr;
+  return [];
 }
+let ytSearchNoteAt = 0;
+function ytSearchNote(msg) { if (Date.now() - ytSearchNoteAt > 600000) { ytSearchNoteAt = Date.now(); console.log('[youtube]', msg); } }
 
 // cookies (YT_COOKIES_B64 = a base64 of cookies.txt, or YT_COOKIES_FILE = a path) and an optional proxy (YT_PROXY) help against the blocking of cloud servers by YouTube
 const YT_PROXY = String(process.env.YT_PROXY || '').trim();
@@ -2402,15 +2420,49 @@ function pipedPick(streams) {
   ok.sort((x, y) => Math.abs((x.bitrate || 128000) - 128000) - Math.abs((y.bitrate || 128000) - 128000));
   return ok[0];
 }
-// downloads the audio of a YouTube video through a Piped instance into destBase.<ext>; throws when no instance worked
-async function pipedFetchAudio(vid, destBase) {
-  if (!PIPED_ON || !/^[A-Za-z0-9_-]{11}$/.test(String(vid))) throw new Error('piped is not available for this address');
+// the instances to try now: the last one that worked first, the ones that failed lately are resting
+async function pipedOrder() {
   const all = await pipedInstances();
   const now = Date.now();
   let order = all.filter(u => (pipedBad.get(u) || 0) < now);
   if (pipedGood && order.includes(pipedGood)) order = [pipedGood, ...order.filter(u => u !== pipedGood)];
   else order.sort(() => Math.random() - 0.5);
-  order = order.slice(0, 6);
+  return order.slice(0, 6);
+}
+// a search through Piped (a back-up when the official API and the web search are not available)
+async function pipedSearch(query) {
+  const order = await pipedOrder();
+  let last = '';
+  for (const base of order) {
+    const host = (() => { try { return new URL(base).host; } catch (e) { return base; } })();
+    try {
+      const r = await fetch(base + '/search?q=' + encodeURIComponent(query) + '&filter=videos', { headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/json' }, signal: AbortSignal.timeout(12000) });
+      if (!r.ok) throw new Error('search ' + r.status);
+      const j = await r.json();
+      const out = [];
+      for (const x of (j && j.items) || []) {
+        const vid = ytExtractId('https://www.youtube.com' + String((x && x.url) || ''));
+        const title = String((x && x.title) || '').replace(/\s+/g, ' ').trim().slice(0, 100);
+        if (vid && title && !out.some(o => o.url.endsWith(vid))) out.push({ title, url: 'https://www.youtube.com/watch?v=' + vid, src: 'youtube' });
+        if (out.length >= 6) break;
+      }
+      if (!out.length) throw new Error('no results');
+      pipedGood = base;
+      console.log('[piped] search via', host, out.length + ' results');
+      return out;
+    } catch (e) {
+      last = host + ': ' + String(e.message).slice(0, 80);
+      pipedBad.set(base, Date.now() + 30 * 60000);
+      if (pipedGood === base) pipedGood = '';
+      console.error('[piped] search failed with', last);
+    }
+  }
+  throw new Error('piped search: no instance worked (last: ' + last + ')');
+}
+// downloads the audio of a YouTube video through a Piped instance into destBase.<ext>; throws when no instance worked
+async function pipedFetchAudio(vid, destBase) {
+  if (!PIPED_ON || !/^[A-Za-z0-9_-]{11}$/.test(String(vid))) throw new Error('piped is not available for this address');
+  const order = await pipedOrder();
   if (!order.length) throw new Error('piped: every instance is resting after failures');
   let last = '';
   for (const base of order) {
