@@ -14,7 +14,7 @@
 //            הרשאות OAuth נדרשות: chat.spaces.readonly, chat.messages, chat.messages.reactions (ולהפעיל Google Chat API בפרויקט)
 //  שלב 8  PROG_SAY=off מכבה דיווח רבעים בקו
 //  כלים    OPEN_ACCESS=on פותח את כל הכלים (ג׳ימייל, דרייב ועוד) לכל מתקשר בלי קוד אישי (ברירת מחדל: כבוי) | DL_PARALLEL (2) הורדות במקביל | MAIL_ATT_MAX_MB (18) גודל מקסימלי של קובץ מצורף במייל
-//  יוטיוב  YOUTUBE=off מכבה חיפוש והשמעה מיוטיוב | YT_DLP_PATH (yt-dlp) נתיב לבינארי yt-dlp אם אינו ב-PATH | YOUTUBE_MAX_MIN הגבלת אורך השמעה בדקות | YOUTUBE_API_KEY (מפתח רשמי של יוטיוב לחיפוש; YOUTUBE_REGION=IL, YOUTUBE_LANG=he) | YT_VIDEO_HEIGHT (איכות סרטון שנשמר בדרייב, 720) | YT_SAVE_MAX_MIN (אורך מקסימלי לשמירה בדרייב) | YT_COOKIES_B64 (קובץ עוגיות ב-base64) | YT_PROXY (פרוקסי, למשל http://user:pass@host:port) | YT_DLP_AUTO=off מכבה הורדה אוטומטית של yt-dlp (ברירת מחדל: יורד לבד בעליית השרת)
+//  יוטיוב  YOUTUBE=off מכבה חיפוש והשמעה מיוטיוב | YT_DLP_PATH (yt-dlp) נתיב לבינארי yt-dlp אם אינו ב-PATH | YOUTUBE_MAX_MIN הגבלת אורך השמעה בדקות | YOUTUBE_API_KEY (מפתח רשמי של יוטיוב לחיפוש; YOUTUBE_REGION=IL, YOUTUBE_LANG=he) | YT_VIDEO_HEIGHT (איכות סרטון שנשמר בדרייב, 720) | YT_SAVE_MAX_MIN (אורך מקסימלי לשמירה בדרייב) | YT_COOKIES_B64 (קובץ עוגיות ב-base64) | YT_PROXY (פרוקסי, למשל http://user:pass@host:port) | YT_EXTRA_ARGS (ארגומנטים נוספים ל-yt-dlp, מופרדים ברווחים, לניסויים) | YT_DLP_AUTO=off מכבה הורדה אוטומטית של yt-dlp (ברירת מחדל: יורד לבד בעליית השרת)
 // ============================================================================================================
 
 const express = require('express');
@@ -2322,6 +2322,7 @@ async function youtubeSearch(query, sort, deadline) {
 
 // cookies (YT_COOKIES_B64 = a base64 of cookies.txt, or YT_COOKIES_FILE = a path) and an optional proxy (YT_PROXY) help against the blocking of cloud servers by YouTube
 const YT_PROXY = String(process.env.YT_PROXY || '').trim();
+const YT_EXTRA = String(process.env.YT_EXTRA_ARGS || '').trim().split(/\s+/).filter(x => x && /^[\w:=,.\-\/@]+$/.test(x));
 let ytCookiePath = '';
 function ytExtraArgs() {
   const a = [];
@@ -2339,9 +2340,30 @@ function ytExtraArgs() {
     try { fs.copyFileSync(ytCookiePath, cp); a.push('--cookies', cp); setTimeout(() => fs.rm(cp, { force: true }, () => {}), 600000).unref(); } catch (e) { /* no cookies */ }
   }
   if (YT_PROXY) a.push('--proxy', YT_PROXY);
+  // free-form extra yt-dlp arguments for experiments, e.g. YT_EXTRA_ARGS=--extractor-args youtube:player_client=tv,web_safe (split on spaces)
+  if (YT_EXTRA) a.push(...YT_EXTRA);
   // newer yt-dlp needs a JavaScript runtime to solve the YouTube challenge; node is already here (YT_JS_RUNTIME=off disables)
   if (String(process.env.YT_JS_RUNTIME || '').trim().toLowerCase() !== 'off') a.push('--js-runtimes', 'node');
   return a;
+}
+// when YouTube answers with the bot check, other yt-dlp clients are tried one after the other (the one that worked is remembered); YT_EXTRA_ARGS set by hand turns this off
+const YT_VARIANTS = YT_EXTRA.length ? [[]] : [[], ['--extractor-args', 'youtube:player_client=tv,web_safe'], ['--extractor-args', 'youtube:player_client=mweb'], ['--extractor-args', 'youtube:player_client=web_creator']];
+let ytGoodVariant = 0;
+async function withYtClients(fn) {
+  let last;
+  for (let k = 0; k < YT_VARIANTS.length; k++) {
+    const i = (ytGoodVariant + k) % YT_VARIANTS.length, label = YT_VARIANTS[i].join(' ') || 'default';
+    try {
+      const r = await fn(YT_VARIANTS[i]);
+      if (i !== ytGoodVariant) { ytGoodVariant = i; console.log('[youtube] working client variant:', label); }
+      return r;
+    } catch (e) {
+      last = e;
+      if (!/Sign in to confirm|not a bot/i.test(String(e.stderr || e.message || e))) throw e;
+      console.error('[youtube] bot check with client variant "' + label + '"' + (k + 1 < YT_VARIANTS.length ? ', trying the next one' : ''));
+    }
+  }
+  throw last;
 }
 // describes the cookies that yt-dlp gets (without printing any value), so the log says WHY YouTube asks to sign in
 function ytCookieInfo() {
@@ -2363,7 +2385,7 @@ function ytCookieInfo() {
 // true when YouTube asked to sign in (bot check); the state of the cookies is written to the log
 function ytBotCheck(why) {
   if (!/Sign in to confirm|not a bot|exporting-youtube-cookies/i.test(String(why))) return false;
-  console.error('[youtube] YouTube asks to sign in. ' + ytCookieInfo() + (YT_PROXY ? '' : ' | no YT_PROXY is set'));
+  console.error('[youtube] YouTube asks to sign in. ' + ytCookieInfo() + (YT_PROXY ? '' : ' | no YT_PROXY is set') + (YT_EXTRA.length ? ' | YT_EXTRA_ARGS: ' + YT_EXTRA.join(' ') : ''));
   return true;
 }
 if (YT_ON) setTimeout(() => console.log('[youtube] ' + ytCookieInfo()), 6000).unref();
@@ -2378,15 +2400,15 @@ async function prepareYoutube(item, d, s) {
   try {
     announce(s, 'מוריד אודיו מיוטיוב');
     await ytEnsure();
-    const ytArgs = ytExtraArgs();
-    await execFileP(YT_DLP, [
+    await withYtClients(v => execFileP(YT_DLP, [
       '-f', 'bestaudio/best',
       '--no-playlist',
       '--no-warnings',
-      ...ytArgs,
+      ...ytExtraArgs(),
+      ...v,
       '-o', tmp + '.in',
       item.url
-    ], { timeout: Math.max(15000, Math.min(dl - Date.now(), 240000)) });
+    ], { timeout: Math.max(15000, Math.min(dl - Date.now(), 240000)) }));
     if (!fs.existsSync(tmp + '.in') || fs.statSync(tmp + '.in').size < 1000) {
       throw new Error('no playable file found');
     }
@@ -2544,11 +2566,11 @@ function downloadMediaTool(s, args) {
         await ytEnsure();
         const dlMax = audio && FFMPEG ? 80 : 100;
         const fmt = audio ? 'bestaudio/best' : (FFMPEG ? 'bv*[height<=' + YT_VIDEO_HEIGHT + ']+ba/b[height<=' + YT_VIDEO_HEIGHT + ']/b' : 'b[height<=' + YT_VIDEO_HEIGHT + ']/b');
-        const a = ['-f', fmt, ...(FFMPEG ? ['--ffmpeg-location', FFMPEG] : []), ...ytExtraArgs(), '--print-to-file', '%(title)s', tmp + '.title.txt', '-o', tmp + '.%(ext)s'];
+        const a = ['-f', fmt, ...(FFMPEG ? ['--ffmpeg-location', FFMPEG] : []), '--print-to-file', '%(title)s', tmp + '.title.txt', '-o', tmp + '.%(ext)s'];
         if (!audio && FFMPEG) a.push('--merge-output-format', 'mp4');
         if (Number.isFinite(YT_SAVE_MAX_SEC)) a.push('--match-filter', 'duration<=' + YT_SAVE_MAX_SEC);
         a.push(url);
-        await ytRun(a, p => job.set(p * dlMax / 100), 30 * 60000);
+        await withYtClients(v => ytRun([...ytExtraArgs(), ...v, ...a], p => job.set(p * dlMax / 100), 30 * 60000));
         const got = fs.readdirSync(os.tmpdir()).filter(f => f.startsWith(base + '.') && !/\.(part|ytdl)$/.test(f) && !/\.title\.txt$/.test(f))[0];
         if (!got) throw new Error('no playable file found (nothing was downloaded)');
         if (autoTitle) { try { const tt = fs.readFileSync(tmp + '.title.txt', 'utf8').replace(/\s+/g, ' ').trim().slice(0, 100); if (tt) { it.title = tt; job.title = tt; } } catch (e) { /* keep the generic name */ } }
