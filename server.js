@@ -2456,7 +2456,7 @@ let YT_PROXY = String(process.env.YT_PROXY || '').trim();
 const WARP_PORT = Math.min(65000, Math.max(1024, parseInt(process.env.WARP_PORT, 10) || 40000));
 const WIREPROXY_URL = process.env.WIREPROXY_URL || 'https://github.com/pufferffish/wireproxy/releases/latest/download/wireproxy_linux_' + (process.arch === 'arm64' ? 'arm64' : 'amd64') + '.tar.gz';
 let warpProc = null;
-function warpConfig() {
+function warpConfig(endpoint) {
   const sec = {};
   let cur = '';
   for (const raw of WARP_RAW.split('\n')) {
@@ -2472,8 +2472,40 @@ function warpConfig() {
   const addr = v4(i.address)[0];
   if (!addr) throw new Error('WARP_CONF has no IPv4 Address');
   return '[Interface]\nPrivateKey = ' + i.privatekey + '\nAddress = ' + addr + '\nDNS = ' + (v4(i.dns)[0] || '1.1.1.1') + '\n' + (i.mtu ? 'MTU = ' + i.mtu + '\n' : '')
-    + '\n[Peer]\nPublicKey = ' + pe.publickey + '\nEndpoint = ' + pe.endpoint + '\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n'
+    + '\n[Peer]\nPublicKey = ' + pe.publickey + '\nEndpoint = ' + (endpoint || pe.endpoint) + '\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n'
     + '\n[Socks5]\nBindAddress = 127.0.0.1:' + WARP_PORT + '\n';
+}
+let warpBin = '';
+function warpKill() { try { warpProc && warpProc.kill(); } catch (e) { /* ignore */ } warpProc = null; }
+// starts wireproxy with one endpoint; true when the tunnel really passes traffic (checked with a request to Cloudflare through the local SOCKS5 port)
+async function warpTry(dir, endpoint) {
+  warpKill();
+  const conf = path.join(dir, 'wp.conf');
+  fs.writeFileSync(conf, warpConfig(endpoint), { mode: 0o600 });
+  warpProc = spawn(warpBin, ['-c', conf], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const me = warpProc;
+  let wlog = '';
+  const keep = d => { wlog = (wlog + d).slice(-500); };
+  me.stdout.on('data', keep); me.stderr.on('data', keep);
+  me.on('exit', c => { if (warpProc === me) { console.error('[warp] wireproxy exited (' + c + ') ' + wlog.replace(/\s+/g, ' ').slice(-200)); warpProc = null; if (YT_PROXY === 'socks5h://127.0.0.1:' + WARP_PORT) YT_PROXY = ''; } });
+  const net = require('net');
+  let up = false;
+  for (let k = 0; k < 20 && !up && warpProc === me; k++) {
+    await new Promise(res => { const c = net.connect(WARP_PORT, '127.0.0.1'); c.once('connect', () => { up = true; c.destroy(); res(); }); c.once('error', () => { c.destroy(); setTimeout(res, 500); }); });
+  }
+  if (!up) { console.error('[warp] the local proxy did not start. ' + wlog.replace(/\s+/g, ' ').slice(-160)); return false; }
+  for (let k = 0; k < 3; k++) {
+    try {
+      const o = await execFileP('curl', ['-sS', '-m', '10', '-x', 'socks5h://127.0.0.1:' + WARP_PORT, 'https://www.cloudflare.com/cdn-cgi/trace'], { timeout: 15000, maxBuffer: 1 << 16 });
+      const w = /warp=(\w+)/.exec(String(o.stdout));
+      console.log('[warp] tunnel works via ' + endpoint + (w ? ' (warp=' + w[1] + ')' : ''));
+      return true;
+    } catch (e) {
+      if (e.code === 'ENOENT') { console.log('[warp] curl is missing, skipping the tunnel check'); return true; }
+      if (k === 2) console.error('[warp] no traffic through ' + endpoint + ': ' + String(e.stderr || e.message).replace(/\s+/g, ' ').slice(0, 120) + ' | wireproxy: ' + wlog.replace(/\s+/g, ' ').slice(-160));
+    }
+  }
+  return false;
 }
 async function warpStart() {
   if (!WARP_ON || YT_PROXY) return;
@@ -2481,8 +2513,7 @@ async function warpStart() {
   try {
     const dir = path.join(os.tmpdir(), 'wireproxy-' + crypto.randomBytes(3).toString('hex'));
     fs.mkdirSync(dir, { recursive: true });
-    const conf = path.join(dir, 'wp.conf');
-    fs.writeFileSync(conf, warpConfig(), { mode: 0o600 });
+    warpConfig(); // validates the settings
     console.log('[warp] downloading wireproxy...');
     const r = await fetch(WIREPROXY_URL, { redirect: 'follow', signal: AbortSignal.timeout(90000) });
     if (!r.ok) throw new Error('wireproxy download ' + r.status);
@@ -2491,43 +2522,33 @@ async function warpStart() {
     console.log('[warp] wireproxy downloaded (' + Math.round(buf.length / 1024) + ' KB)');
     fs.writeFileSync(path.join(dir, 'wp.tgz'), buf);
     await execFileP('tar', ['-xzf', path.join(dir, 'wp.tgz'), '-C', dir], { timeout: 30000 });
-    const bin = path.join(dir, 'wireproxy');
-    fs.chmodSync(bin, 0o755);
-    warpProc = spawn(bin, ['-s', '-c', conf], { stdio: ['ignore', 'pipe', 'pipe'] });
-    let wlog = '';
-    const keep = d => { wlog = (wlog + d).slice(-400); };
-    warpProc.stdout.on('data', keep); warpProc.stderr.on('data', keep);
-    warpProc.on('exit', c => { console.error('[warp] wireproxy exited (' + c + ') ' + wlog.replace(/\s+/g, ' ').slice(-200)); warpProc = null; if (YT_PROXY === 'socks5h://127.0.0.1:' + WARP_PORT) YT_PROXY = ''; });
-    // wait until the local port answers
-    const net = require('net');
-    let up = false;
-    for (let k = 0; k < 20 && !up && warpProc; k++) {
-      await new Promise(res => { const c = net.connect(WARP_PORT, '127.0.0.1'); c.once('connect', () => { up = true; c.destroy(); res(); }); c.once('error', () => { c.destroy(); setTimeout(res, 500); }); });
-    }
-    if (!up) throw new Error('the local proxy did not start. ' + wlog.replace(/\s+/g, ' ').slice(-160));
+    warpBin = path.join(dir, 'wireproxy');
+    fs.chmodSync(warpBin, 0o755);
+    // the endpoint of the settings first, then other UDP ports that WARP listens on (a host may block only some of them)
+    const base = /^\[?([^\]\s]+?)\]?:(\d+)$/.exec(warpConfig().match(/Endpoint = (.+)/)[1]);
+    const host = base ? base[1] : '';
+    const ends = [...new Set([process.env.WARP_ENDPOINT, base && base[0], host && host + ':500', host && host + ':4500', host && host + ':1701'].filter(Boolean))];
+    let ok = '';
+    for (const ep of ends) { if (await warpTry(dir, ep)) { ok = ep; break; } }
+    if (!ok) { console.error('[warp] the tunnel passes no traffic on any port: this host probably blocks UDP to Cloudflare. WARP is not used.'); warpKill(); return; }
     const proxy = 'socks5h://127.0.0.1:' + WARP_PORT;
-    console.log('[warp] local proxy is up, probing YouTube (up to 70 s)');
-    // a probe: one real YouTube request through the proxy, so the log says whether YouTube accepts WARP
+    console.log('[warp] probing YouTube through the tunnel (up to 70 s)');
     await ytEnsure();
     let verdict = '';
     try {
       const o = await execFileP(YT_DLP, ['--proxy', proxy, '--no-warnings', '--no-playlist', '--skip-download', '--print', '%(duration)s', 'https://www.youtube.com/watch?v=jNQXAC9IJRQ'], { timeout: 70000, maxBuffer: 1 << 20 });
       verdict = 'ok:' + String(o.stdout).trim().slice(0, 20);
-    } catch (e) { verdict = 'fail:' + String((e.stderr || e.message) || '').replace(/\s+/g, ' ').slice(0, 220); }
+    } catch (e) { verdict = 'fail:' + String(e.stderr || e.message || '').replace(/\s+/g, ' ').slice(-260); }
     if (verdict.startsWith('ok')) {
       YT_PROXY = proxy;
       console.log('[warp] YouTube accepts the WARP proxy: download and play through it are on');
-    } else if (YT_SIGNIN_RE.test(verdict)) {
-      console.error('[warp] YouTube blocks WARP too (bot check): the proxy is not used. ' + verdict.slice(0, 120));
-      try { warpProc && warpProc.kill(); } catch (e) { /* ignore */ }
     } else {
-      // not a bot check (network or another error): keep the proxy so later requests can try
-      YT_PROXY = proxy;
-      console.error('[warp] probe was not clear, the proxy stays on: ' + verdict.slice(0, 200));
+      console.error('[warp] ' + (YT_SIGNIN_RE.test(verdict) ? 'YouTube blocks WARP too (bot check)' : 'the YouTube probe failed') + ': the proxy is not used. ' + verdict.slice(0, 260));
+      warpKill();
     }
   } catch (e) {
     console.error('[warp] failed:', String(e.message).slice(0, 220));
-    try { warpProc && warpProc.kill(); } catch (x) { /* ignore */ }
+    warpKill();
   }
 }
 if (WARP_ON) setTimeout(() => { warpStart(); }, 7000).unref();
