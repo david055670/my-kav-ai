@@ -2342,7 +2342,7 @@ function ytSearchNote(msg) { if (Date.now() - ytSearchNoteAt > 600000) { ytSearc
 const YT_PROXY = String(process.env.YT_PROXY || '').trim();
 const YT_EXTRA = String(process.env.YT_EXTRA_ARGS || '').trim().split(/\s+/).filter(x => x && /^[\w:=,.\-\/@]+$/.test(x));
 let ytCookiePath = '';
-function ytExtraArgs() {
+function ytExtraArgs(noCookies) {
   const a = [];
   try {
     if (!ytCookiePath) {
@@ -2352,7 +2352,7 @@ function ytExtraArgs() {
       } else if (process.env.YT_COOKIES_FILE && fs.existsSync(process.env.YT_COOKIES_FILE)) ytCookiePath = process.env.YT_COOKIES_FILE;
     }
   } catch (e) { console.error('[youtube] cookies failed:', String(e.message).slice(0, 100)); ytCookiePath = ''; }
-  if (ytCookiePath) {
+  if (ytCookiePath && !noCookies) {
     // yt-dlp rewrites the cookies file, so it works on a private copy
     const cp = path.join(os.tmpdir(), 'yt-cookies-run-' + crypto.randomBytes(3).toString('hex') + '.txt');
     try { fs.copyFileSync(ytCookiePath, cp); a.push('--cookies', cp); setTimeout(() => fs.rm(cp, { force: true }, () => {}), 600000).unref(); } catch (e) { /* no cookies */ }
@@ -2365,7 +2365,10 @@ function ytExtraArgs() {
   return a;
 }
 // when YouTube answers with the bot check, other yt-dlp clients are tried one after the other (the one that worked is remembered); YT_EXTRA_ARGS set by hand turns this off
-const YT_VARIANTS = YT_EXTRA.length ? [[]] : [[], ['--extractor-args', 'youtube:player_client=tv,web_safe'], ['--extractor-args', 'youtube:player_client=mweb'], ['--extractor-args', 'youtube:player_client=web_creator']];
+// '@nocookies' = this attempt goes without the cookies file (yt-dlp skips the mobile clients, like android_vr, when cookies are passed)
+const YT_VARIANTS = YT_EXTRA.length ? [[]] : [[], ['--extractor-args', 'youtube:player_client=tv,web_safe'], ['--extractor-args', 'youtube:player_client=mweb'], ['--extractor-args', 'youtube:player_client=web_creator'], ['@nocookies'], ['@nocookies', '--extractor-args', 'youtube:player_client=android_vr']];
+const ytVariantArgs = v => v.filter(x => x !== '@nocookies');
+const YT_SIGNIN_RE = /Please sign in|Sign in to confirm|not a bot|exporting-youtube-cookies/i;
 let ytGoodVariant = 0;
 async function withYtClients(fn) {
   let last;
@@ -2377,7 +2380,7 @@ async function withYtClients(fn) {
       return r;
     } catch (e) {
       last = e;
-      if (!/Sign in to confirm|not a bot/i.test(String(e.stderr || e.message || e))) throw e;
+      if (!YT_SIGNIN_RE.test(String(e.stderr || e.message || e))) throw e;
       console.error('[youtube] bot check with client variant "' + label + '"' + (k + 1 < YT_VARIANTS.length ? ', trying the next one' : ''));
     }
   }
@@ -2397,7 +2400,7 @@ let pipedGood = '';
 const pipedBad = new Map(); // instance -> time until which it is skipped
 // after a bot check without a proxy yt-dlp is not tried again for a while, so that the answer to the caller is immediate
 function ytNoteBlock(why) {
-  if (!YT_PROXY && /Sign in to confirm|not a bot/i.test(String(why))) ytBlockedUntil = Date.now() + YT_BLOCK_MS;
+  if (!YT_PROXY && YT_SIGNIN_RE.test(String(why))) ytBlockedUntil = Date.now() + YT_BLOCK_MS;
 }
 const YT_BLOCKED_MSG = 'youtube sign-in required (bot check): the cookies are missing or expired, or the IP of the server is blocked';
 async function pipedInstances() {
@@ -2516,7 +2519,7 @@ function ytCookieInfo() {
 }
 // true when YouTube asked to sign in (bot check); the state of the cookies is written to the log
 function ytBotCheck(why) {
-  if (!/Sign in to confirm|not a bot|exporting-youtube-cookies/i.test(String(why))) return false;
+  if (!YT_SIGNIN_RE.test(String(why))) return false;
   console.error('[youtube] YouTube asks to sign in. ' + ytCookieInfo() + (YT_PROXY ? '' : ' | no YT_PROXY is set') + (YT_EXTRA.length ? ' | YT_EXTRA_ARGS: ' + YT_EXTRA.join(' ') : ''));
   return true;
 }
@@ -2543,8 +2546,8 @@ async function prepareYoutube(item, d, s) {
         '-f', 'bestaudio/best',
         '--no-playlist',
         '--no-warnings',
-        ...ytExtraArgs(),
-        ...v,
+        ...ytExtraArgs(v.includes('@nocookies')),
+        ...ytVariantArgs(v),
         '-o', tmp + '.in',
         item.url
       ], { timeout: Math.max(15000, Math.min(dl - Date.now(), 240000)) }));
@@ -2718,7 +2721,7 @@ function downloadMediaTool(s, args) {
         if (!audio && FFMPEG) a.push('--merge-output-format', 'mp4');
         if (Number.isFinite(YT_SAVE_MAX_SEC)) a.push('--match-filter', 'duration<=' + YT_SAVE_MAX_SEC);
         a.push(url);
-        if (!viaPiped) await withYtClients(v => ytRun([...ytExtraArgs(), ...v, ...a], p => job.set(p * dlMax / 100), 30 * 60000));
+        if (!viaPiped) await withYtClients(v => ytRun([...ytExtraArgs(v.includes('@nocookies')), ...ytVariantArgs(v), ...a], p => job.set(p * dlMax / 100), 30 * 60000));
         else if (autoTitle && viaPiped.title) { it.title = viaPiped.title; job.title = viaPiped.title; }
         const got = viaPiped ? path.basename(viaPiped.file) : fs.readdirSync(os.tmpdir()).filter(f => f.startsWith(base + '.') && !/\.(part|ytdl)$/.test(f) && !/\.title\.txt$/.test(f))[0];
         if (!got) throw new Error('no playable file found (nothing was downloaded)');
