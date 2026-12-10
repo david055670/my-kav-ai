@@ -2476,6 +2476,7 @@ function warpConfig(endpoint) {
     + '\n[Socks5]\nBindAddress = 127.0.0.1:' + WARP_PORT + '\n';
 }
 let warpBin = '';
+const warpState = { dir: '', endpoint: '' };
 function warpKill() { try { warpProc && warpProc.kill(); } catch (e) { /* ignore */ } warpProc = null; }
 // starts wireproxy with one endpoint; true when the tunnel really passes traffic (checked with a request to Cloudflare through the local SOCKS5 port)
 async function warpTry(dir, endpoint) {
@@ -2530,6 +2531,7 @@ async function warpStart() {
     const ends = [...new Set([process.env.WARP_ENDPOINT, host && host + ':500', base && base[0], host && host + ':4500', host && host + ':1701'].filter(Boolean))];
     let ok = '';
     for (const ep of ends) { if (await warpTry(dir, ep)) { ok = ep; break; } }
+    if (ok) { warpState.dir = dir; warpState.endpoint = ok; }
     if (!ok) { console.error('[warp] the tunnel passes no traffic on any port: this host probably blocks UDP to Cloudflare. WARP is not used.'); warpKill(); return; }
     const proxy = 'socks5h://127.0.0.1:' + WARP_PORT;
     // the proxy is used from now on; it is dropped only if YouTube answers the probe with a clear bot check
@@ -2587,7 +2589,7 @@ const YT_VARIANTS = YT_EXTRA.length ? [[]] : [[], ['--extractor-args', 'youtube:
 const ytVariantArgs = v => v.filter(x => x !== '@nocookies');
 const YT_SIGNIN_RE = /Please sign in|Sign in to confirm|not a bot|exporting-youtube-cookies/i;
 let ytGoodVariant = 0;
-async function withYtClients(fn) {
+async function withYtClientsOnce(fn) {
   let last;
   for (let k = 0; k < YT_VARIANTS.length; k++) {
     const i = (ytGoodVariant + k) % YT_VARIANTS.length, label = YT_VARIANTS[i].join(' ') || 'default';
@@ -2604,6 +2606,32 @@ async function withYtClients(fn) {
     }
   }
   throw last;
+}
+// when every client variant fails with a bot check or a 403 while the WARP proxy is used, the tunnel is restarted (maybe with another exit address) and the attempt is repeated once.
+// at most one restart every WARP_RESTART_MIN minutes (default 5), so that Cloudflare is not flooded
+const WARP_RESTART_MS = (parseInt(process.env.WARP_RESTART_MIN, 10) || 5) * 60000;
+let warpRestartAt = 0, warpRestarting = null;
+const warpActive = () => !!warpProc && YT_PROXY === 'socks5h://127.0.0.1:' + WARP_PORT && !!warpState.dir;
+async function warpRestart() {
+  if (warpRestarting) return warpRestarting;
+  warpRestarting = (async () => {
+    warpRestartAt = Date.now();
+    console.log('[warp] restarting the tunnel after a YouTube block');
+    const ok = await warpTry(warpState.dir, warpState.endpoint);
+    if (!ok) { console.error('[warp] restart failed: the tunnel does not pass traffic, the proxy is turned off'); YT_PROXY = ''; warpKill(); }
+    return ok;
+  })().finally(() => { warpRestarting = null; });
+  return warpRestarting;
+}
+async function withYtClients(fn) {
+  try { return await withYtClientsOnce(fn); }
+  catch (e) {
+    const why = String(e.stderr || e.message || e);
+    if (!(YT_SIGNIN_RE.test(why) || /HTTP Error 403|unable to download video data|Forbidden/i.test(why))) throw e;
+    if (!warpActive() || Date.now() - warpRestartAt < WARP_RESTART_MS) throw e;
+    if (!(await warpRestart())) throw e;
+    return await withYtClientsOnce(fn);
+  }
 }
 // ---- Piped: a public YouTube front end whose servers talk to YouTube instead of this server (YouTube blocks the IP of cloud hosts, so yt-dlp from here usually fails). Best effort: public instances come and go. ----
 // PIPED=off turns it off | PIPED_INSTANCES = api addresses separated by spaces or commas (otherwise the official list is read) | YT_BLOCK_MIN = minutes without trying yt-dlp after a bot check (30)
