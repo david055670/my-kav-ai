@@ -2494,7 +2494,7 @@ async function warpTry(dir, endpoint) {
     await new Promise(res => { const c = net.connect(WARP_PORT, '127.0.0.1'); c.once('connect', () => { up = true; c.destroy(); res(); }); c.once('error', () => { c.destroy(); setTimeout(res, 500); }); });
   }
   if (!up) { console.error('[warp] the local proxy did not start. ' + wlog.replace(/\s+/g, ' ').slice(-160)); return false; }
-  for (let k = 0; k < 3; k++) {
+  for (let k = 0; k < 2; k++) {
     try {
       const o = await execFileP('curl', ['-sS', '-m', '10', '-x', 'socks5h://127.0.0.1:' + WARP_PORT, 'https://www.cloudflare.com/cdn-cgi/trace'], { timeout: 15000, maxBuffer: 1 << 16 });
       const w = /warp=(\w+)/.exec(String(o.stdout));
@@ -2502,7 +2502,7 @@ async function warpTry(dir, endpoint) {
       return true;
     } catch (e) {
       if (e.code === 'ENOENT') { console.log('[warp] curl is missing, skipping the tunnel check'); return true; }
-      if (k === 2) console.error('[warp] no traffic through ' + endpoint + ': ' + String(e.stderr || e.message).replace(/\s+/g, ' ').slice(0, 120) + ' | wireproxy: ' + wlog.replace(/\s+/g, ' ').slice(-160));
+      if (k === 1) console.error('[warp] no traffic through ' + endpoint + ': ' + String(e.stderr || e.message).replace(/\s+/g, ' ').slice(0, 120) + ' | wireproxy: ' + wlog.replace(/\s+/g, ' ').slice(-160));
     }
   }
   return false;
@@ -2527,25 +2527,29 @@ async function warpStart() {
     // the endpoint of the settings first, then other UDP ports that WARP listens on (a host may block only some of them)
     const base = /^\[?([^\]\s]+?)\]?:(\d+)$/.exec(warpConfig().match(/Endpoint = (.+)/)[1]);
     const host = base ? base[1] : '';
-    const ends = [...new Set([process.env.WARP_ENDPOINT, base && base[0], host && host + ':500', host && host + ':4500', host && host + ':1701'].filter(Boolean))];
+    const ends = [...new Set([process.env.WARP_ENDPOINT, host && host + ':500', base && base[0], host && host + ':4500', host && host + ':1701'].filter(Boolean))];
     let ok = '';
     for (const ep of ends) { if (await warpTry(dir, ep)) { ok = ep; break; } }
     if (!ok) { console.error('[warp] the tunnel passes no traffic on any port: this host probably blocks UDP to Cloudflare. WARP is not used.'); warpKill(); return; }
     const proxy = 'socks5h://127.0.0.1:' + WARP_PORT;
-    console.log('[warp] probing YouTube through the tunnel (up to 70 s)');
+    // the proxy is used from now on; it is dropped only if YouTube answers the probe with a clear bot check
+    YT_PROXY = proxy;
+    console.log('[warp] the proxy is on. Probing YouTube through it (up to 2 videos)');
     await ytEnsure();
-    let verdict = '';
-    try {
-      const o = await execFileP(YT_DLP, ['--proxy', proxy, '--no-warnings', '--no-playlist', '--skip-download', '--print', '%(duration)s', 'https://www.youtube.com/watch?v=jNQXAC9IJRQ'], { timeout: 70000, maxBuffer: 1 << 20 });
-      verdict = 'ok:' + String(o.stdout).trim().slice(0, 20);
-    } catch (e) { verdict = 'fail:' + String(e.stderr || e.message || '').replace(/\s+/g, ' ').slice(-260); }
-    if (verdict.startsWith('ok')) {
-      YT_PROXY = proxy;
-      console.log('[warp] YouTube accepts the WARP proxy: download and play through it are on');
-    } else {
-      console.error('[warp] ' + (YT_SIGNIN_RE.test(verdict) ? 'YouTube blocks WARP too (bot check)' : 'the YouTube probe failed') + ': the proxy is not used. ' + verdict.slice(0, 260));
-      warpKill();
+    const verdicts = [];
+    let okProbe = false;
+    for (const v of ['dQw4w9WgXcQ', 'jNQXAC9IJRQ']) {
+      try {
+        const o = await execFileP(YT_DLP, ['--proxy', proxy, '--no-warnings', '--no-playlist', '--skip-download', '--print', '%(duration)s', 'https://www.youtube.com/watch?v=' + v], { timeout: 60000, maxBuffer: 1 << 20 });
+        verdicts.push(v + ' ok:' + String(o.stdout).trim().slice(0, 20));
+        okProbe = true;
+        break;
+      } catch (e) { verdicts.push(v + ' fail:' + String(e.stderr || e.message || '').replace(/\s+/g, ' ').slice(-200)); }
     }
+    const all = verdicts.join(' | ');
+    if (okProbe) console.log('[warp] YouTube accepts the WARP proxy: download and play through it are on. ' + all.slice(0, 80));
+    else if (YT_SIGNIN_RE.test(all)) { YT_PROXY = ''; console.error('[warp] YouTube blocks WARP too (bot check): the proxy is not used. ' + all.slice(0, 300)); warpKill(); }
+    else console.error('[warp] the probe was not a bot check, so the proxy stays on: ' + all.slice(0, 300));
   } catch (e) {
     console.error('[warp] failed:', String(e.message).slice(0, 220));
     warpKill();
