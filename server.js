@@ -2600,9 +2600,9 @@ async function withYtClientsOnce(fn) {
     } catch (e) {
       last = e;
       const why0 = String(e.stderr || e.message || e);
-      const is403 = /HTTP Error 403|unable to download video data|Forbidden/i.test(why0);
+      const is403 = /HTTP Error 403|unable to download video data|Forbidden|needs to be reloaded|Failed to extract any player response/i.test(why0);
       if (!YT_SIGNIN_RE.test(why0) && !is403) throw e;
-      console.error('[youtube] ' + (is403 ? '403 on the video data' : 'bot check') + ' with client variant "' + label + '"' + (k + 1 < YT_VARIANTS.length ? ', trying the next one' : ''));
+      console.error('[youtube] ' + (is403 ? 'a block (403 or page reload)' : 'bot check') + ' with client variant "' + label + '"' + (k + 1 < YT_VARIANTS.length ? ', trying the next one' : ''));
     }
   }
   throw last;
@@ -2627,7 +2627,7 @@ async function withYtClients(fn) {
   try { return await withYtClientsOnce(fn); }
   catch (e) {
     const why = String(e.stderr || e.message || e);
-    if (!(YT_SIGNIN_RE.test(why) || /HTTP Error 403|unable to download video data|Forbidden/i.test(why))) throw e;
+    if (!(YT_SIGNIN_RE.test(why) || /HTTP Error 403|unable to download video data|Forbidden|needs to be reloaded|Failed to extract any player response/i.test(why))) throw e;
     if (!warpActive() || Date.now() - warpRestartAt < WARP_RESTART_MS) throw e;
     if (!(await warpRestart())) throw e;
     return await withYtClientsOnce(fn);
