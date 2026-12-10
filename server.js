@@ -2334,6 +2334,7 @@ async function youtubeInfoTool(s, args, deadline) {
       cards = (j.items || []).map(x => ytVideoCard(x, false));
       if (!cards.length) return { error: 'nothing found', tell_user: 'לא מצאתי מידע' };
     }
+    console.log('[youtube] youtube_info: official API ok (' + mode + ', ' + cards.length + ' results)');
     if (mode !== 'video' && s) s.ytInfo = cards;
     let top;
     if (args.comments && mode === 'video' && cards[0]) {
@@ -2398,12 +2399,13 @@ async function youtubeSearch(query, sort, deadline) {
   if (YT_KEY && Date.now() > ytApiDownUntil) {
     try {
       const r = await youtubeApiSearch(q, so, deadline);
-      if (r.length) return r;
+      if (r.length) { console.log('[youtube] search: official API, ' + r.length + ' results'); return r; }
+      ytSearchNote('the official API returned 0 results for this search, trying web search');
     } catch (e) {
       if (isBudget(e)) throw e;
       // quota ended or key rejected: Groq takes over for an hour
       if (e.status === 403 || e.status === 400 || e.status === 429) ytApiDownUntil = Date.now() + 3600000;
-      console.error('[youtube] official api failed, using web search:', String(e.message).slice(0, 200));
+      console.error('[youtube] official api failed (' + (e.status || 'no status') + '), using web search (Groq):', String(e.message).slice(0, 200));
     }
   }
   let groqErr = null;
@@ -2423,22 +2425,24 @@ async function youtubeSearch(query, sort, deadline) {
         }
         if (out.length >= 6) break;
       }
-      if (out.length) return out;
+      if (out.length) { console.log('[youtube] search: Groq web search, ' + out.length + ' results'); return out; }
+      console.log('[youtube] Groq web search returned 0 results');
     } catch (e) {
       if (isBudget(e)) throw e;
       groqErr = e;
-      console.error('[youtube] web search failed:', String(e.message).slice(0, 120));
+      console.error('[youtube] Groq web search failed:', String(e.message).slice(0, 120));
     }
   }
+  if (!GROQ_KEYS.length) ytSearchNote('no GROQ_API_KEYS: web search is not available');
   if (PIPED_ON && q) {
-    try { return await pipedSearch(q); }
+    try { const pr = await pipedSearch(q); console.log('[youtube] search: Piped, ' + pr.length + ' results'); return pr; }
     catch (e) { if (isBudget(e)) throw e; console.error('[piped] search not used:', String(e.message).slice(0, 120)); }
   }
   if (groqErr) throw groqErr;
   return [];
 }
 let ytSearchNoteAt = 0;
-function ytSearchNote(msg) { if (Date.now() - ytSearchNoteAt > 600000) { ytSearchNoteAt = Date.now(); console.log('[youtube]', msg); } }
+function ytSearchNote(msg) { console.log('[youtube]', msg); }
 
 // cookies (YT_COOKIES_B64 = a base64 of cookies.txt, or YT_COOKIES_FILE = a path) and an optional proxy (YT_PROXY) help against the blocking of cloud servers by YouTube
 const YT_PROXY = String(process.env.YT_PROXY || '').trim();
@@ -4776,6 +4780,7 @@ app.listen(process.env.PORT || 3000, () => {
   // one-time configuration report (no secrets are printed)
   const on = x => (x ? 'כן' : 'לא');
   console.log('[diag] הגדרות: gemini-keys ' + KEYS.length + ', tts-keys ' + TTS_KEYS.length + ', groq ' + GROQ_KEYS.length + ', ffmpeg ' + on(FFMPEG) + ', jamendo ' + on(JAMENDO_ID));
+  console.log('[diag] יוטיוב: ' + (!YT_ON ? 'כבוי (YOUTUBE=off)' : HAS_YTINFO ? 'API רשמי מופעל (youtube_info)' : 'אין YOUTUBE_API_KEY: אין youtube_info, והחיפוש יעבור לחיפוש רשת (Groq)') + ', השמעה/הורדה: ' + (YT_PLAY_ON ? 'פעילה' : 'כבויה'));
   console.log('[diag] מודלים: text ' + TEXT_MODEL + (TEXT_FALLBACK ? ' (גיבוי ' + TEXT_FALLBACK + ')' : '') + ', tts ' + TTS_LIST.join(' , '));
   console.log('[diag] שלוחות: ראשית ' + EXT + ', היסטוריה ' + (HD || 'לא מוגדרת') + ', שירים ' + (SD || 'לא מוגדרת') + (process.env.SONGS_EXT ? '' : ' (ברירת מחדל: SONGS_EXT לא הוגדר)'));
   console.log('[diag] הקראת תקלות: ' + (ERR_SPEAK === 'all' ? 'לכל המתקשרים' : ERR_SPEAK === 'off' ? 'כבויה' : 'רק לבעלים (' + ADMIN_KEYS.length + ' מספרים)') + ', וכל תקלה נרשמת בלוג בשורת [תקלה]');
