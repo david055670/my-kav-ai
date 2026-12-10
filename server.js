@@ -2475,6 +2475,7 @@ function warpConfig() {
 }
 async function warpStart() {
   if (!WARP_ON || YT_PROXY) return;
+  console.log('[warp] starting');
   try {
     const dir = path.join(os.tmpdir(), 'wireproxy-' + crypto.randomBytes(3).toString('hex'));
     fs.mkdirSync(dir, { recursive: true });
@@ -2485,6 +2486,7 @@ async function warpStart() {
     if (!r.ok) throw new Error('wireproxy download ' + r.status);
     const buf = Buffer.from(await r.arrayBuffer());
     if (buf.length < 100000) throw new Error('wireproxy download too small');
+    console.log('[warp] wireproxy downloaded (' + Math.round(buf.length / 1024) + ' KB)');
     fs.writeFileSync(path.join(dir, 'wp.tgz'), buf);
     await execFileP('tar', ['-xzf', path.join(dir, 'wp.tgz'), '-C', dir], { timeout: 30000 });
     const bin = path.join(dir, 'wireproxy');
@@ -2502,6 +2504,7 @@ async function warpStart() {
     }
     if (!up) throw new Error('the local proxy did not start. ' + wlog.replace(/\s+/g, ' ').slice(-160));
     const proxy = 'socks5h://127.0.0.1:' + WARP_PORT;
+    console.log('[warp] local proxy is up, probing YouTube (up to 70 s)');
     // a probe: one real YouTube request through the proxy, so the log says whether YouTube accepts WARP
     await ytEnsure();
     let verdict = '';
@@ -3030,6 +3033,7 @@ function downloadMediaTool(s, args) {
     url = f.url; title = title || f.title;
   }
   if (!urlOk(url)) return { error: 'a valid web address is needed', tell_user: 'צריך כתובת אינטרנט תקינה או מספר תוצאה מהחיפוש' };
+  if (!YT_PLAY_ON && ytExtractId(url)) console.log('[youtube] download refused: YouTube play/download is off (set YOUTUBE_PLAY=on, YT_PROXY, or WARP_CONF_B64)');
   if (!YT_PLAY_ON && ytExtractId(url)) return { error: 'downloading from youtube is not available now', tell_user: 'ההורדה מיוטיוב לא זמינה כרגע. אפשר לקבל מידע על הסרטון, או להוריד מאתר אחר' };
   if (dlBusy >= DL_PARALLEL) return { error: 'too many downloads are running', tell_user: 'כבר רצות כמה הורדות, נסה שוב בעוד כמה דקות' };
   const audio = String(args.format || '').toLowerCase() === 'audio';
@@ -4861,6 +4865,7 @@ app.listen(process.env.PORT || 3000, () => {
   // one-time configuration report (no secrets are printed)
   const on = x => (x ? 'כן' : 'לא');
   console.log('[diag] הגדרות: gemini-keys ' + KEYS.length + ', tts-keys ' + TTS_KEYS.length + ', groq ' + GROQ_KEYS.length + ', ffmpeg ' + on(FFMPEG) + ', jamendo ' + on(JAMENDO_ID));
+  console.log('[diag] WARP: ' + (WARP_ON ? 'מוגדר, יופעל כמה שניות אחרי העלייה (חפש שורות [warp])' : (process.env.WARP_CONF_B64 || process.env.WARP_CONF) ? 'יש הגדרה אבל היא לא תקינה, או WARP=off, או YOUTUBE=off (חסר PrivateKey?)' : 'לא מוגדר (אין WARP_CONF_B64)'));
   console.log('[diag] יוטיוב: ' + (!YT_ON ? 'כבוי (YOUTUBE=off)' : HAS_YTINFO ? 'API רשמי מופעל (youtube_info)' : 'אין YOUTUBE_API_KEY: אין youtube_info, והחיפוש יעבור לחיפוש רשת (Groq)') + ', השמעה/הורדה: ' + (YT_PLAY_ON ? 'פעילה' : 'כבויה'));
   console.log('[diag] מודלים: text ' + TEXT_MODEL + (TEXT_FALLBACK ? ' (גיבוי ' + TEXT_FALLBACK + ')' : '') + ', tts ' + TTS_LIST.join(' , '));
   console.log('[diag] שלוחות: ראשית ' + EXT + ', היסטוריה ' + (HD || 'לא מוגדרת') + ', שירים ' + (SD || 'לא מוגדרת') + (process.env.SONGS_EXT ? '' : ' (ברירת מחדל: SONGS_EXT לא הוגדר)'));
