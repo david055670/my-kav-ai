@@ -2597,8 +2597,10 @@ async function withYtClients(fn) {
       return r;
     } catch (e) {
       last = e;
-      if (!YT_SIGNIN_RE.test(String(e.stderr || e.message || e))) throw e;
-      console.error('[youtube] bot check with client variant "' + label + '"' + (k + 1 < YT_VARIANTS.length ? ', trying the next one' : ''));
+      const why0 = String(e.stderr || e.message || e);
+      const is403 = /HTTP Error 403|unable to download video data|Forbidden/i.test(why0);
+      if (!YT_SIGNIN_RE.test(why0) && !is403) throw e;
+      console.error('[youtube] ' + (is403 ? '403 on the video data' : 'bot check') + ' with client variant "' + label + '"' + (k + 1 < YT_VARIANTS.length ? ', trying the next one' : ''));
     }
   }
   throw last;
@@ -2753,7 +2755,7 @@ async function prepareYoutube(item, d, s) {
     announce(s, 'מוריד אודיו מיוטיוב');
     console.log('[youtube] downloading audio: piped ' + (PIPED_ON ? 'on' : 'off') + ', proxy ' + (YT_PROXY ? 'on' : 'off') + (!YT_PROXY && ytBlockedUntil > Date.now() ? ', blocked after an earlier bot check (until ' + new Date(ytBlockedUntil).toLocaleTimeString('he-IL', { timeZone: 'Asia/Jerusalem' }) + ')' : ''));
     let inFile = tmp + '.in', viaPiped = null;
-    if (PIPED_ON && ytExtractId(item.url)) {
+    if (PIPED_ON && !YT_PROXY && ytExtractId(item.url)) {
       try { viaPiped = await pipedFetchAudio(ytExtractId(item.url), tmp + '.pp'); inFile = viaPiped.file; }
       catch (e) { if (isBudget(e)) throw e; console.error('[piped] not used:', String(e.message).slice(0, 160)); }
     }
@@ -3089,7 +3091,7 @@ function downloadMediaTool(s, args) {
       } else {
         const yid = ytExtractId(url);
         let viaPiped = null;
-        if (audio && PIPED_ON && yid) {
+        if (audio && PIPED_ON && !YT_PROXY && yid) {
           try { viaPiped = await pipedFetchAudio(yid, tmp); }
           catch (e) { console.error('[piped] not used:', String(e.message).slice(0, 160)); }
         }
