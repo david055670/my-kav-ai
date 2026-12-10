@@ -14,7 +14,7 @@
 //            הרשאות OAuth נדרשות: chat.spaces.readonly, chat.messages, chat.messages.reactions (ולהפעיל Google Chat API בפרויקט)
 //  שלב 8  PROG_SAY=off מכבה דיווח רבעים בקו
 //  כלים    OPEN_ACCESS=on פותח את כל הכלים (ג׳ימייל, דרייב ועוד) לכל מתקשר בלי קוד אישי (ברירת מחדל: כבוי) | DL_PARALLEL (2) הורדות במקביל | MAIL_ATT_MAX_MB (18) גודל מקסימלי של קובץ מצורף במייל
-//  יוטיוב  YOUTUBE=off מכבה חיפוש והשמעה מיוטיוב | YT_DLP_PATH (yt-dlp) נתיב לבינארי yt-dlp אם אינו ב-PATH | YOUTUBE_MAX_MIN הגבלת אורך השמעה בדקות | YOUTUBE_API_KEY (מפתח רשמי של יוטיוב לחיפוש; YOUTUBE_REGION=IL, YOUTUBE_LANG=he) | YT_VIDEO_HEIGHT (איכות סרטון שנשמר בדרייב, 720) | YT_SAVE_MAX_MIN (אורך מקסימלי לשמירה בדרייב) | YT_COOKIES_B64 (קובץ עוגיות ב-base64) | YT_PROXY (פרוקסי, למשל http://user:pass@host:port) | YT_EXTRA_ARGS (ארגומנטים נוספים ל-yt-dlp, מופרדים ברווחים, לניסויים) | CHAT_IN_SECRET (סוד משותף לצאט) | CHAT_SCRIPT_URL (כתובת ה-Web App של סקריפט הצאט, ראו chat-sync.gs) | YOUTUBE_PLAY=on|off (השמעה והורדה מיוטיוב; כבוי כברירת מחדל, ונדלק לבד כש-YT_PROXY מוגדר) | PIPED=off מכבה את ההורדה דרך שרתי Piped ציבוריים | PIPED_INSTANCES (כתובות api של Piped, מופרדות ברווח; ברירת מחדל: הרשימה הרשמית) | YT_BLOCK_MIN (כמה דקות לא מנסים yt-dlp אחרי חסימת בוט, 30) | YT_DLP_AUTO=off מכבה הורדה אוטומטית של yt-dlp (ברירת מחדל: יורד לבד בעליית השרת)
+//  יוטיוב  YOUTUBE=off מכבה חיפוש והשמעה מיוטיוב | YT_DLP_PATH (yt-dlp) נתיב לבינארי yt-dlp אם אינו ב-PATH | YOUTUBE_MAX_MIN הגבלת אורך השמעה בדקות | YOUTUBE_API_KEY (מפתח רשמי של יוטיוב לחיפוש; YOUTUBE_REGION=IL, YOUTUBE_LANG=he) | YT_VIDEO_HEIGHT (איכות סרטון שנשמר בדרייב, 720) | YT_SAVE_MAX_MIN (אורך מקסימלי לשמירה בדרייב) | YT_COOKIES_B64 (קובץ עוגיות ב-base64) | YT_PROXY (פרוקסי, למשל http://user:pass@host:port) | YT_EXTRA_ARGS (ארגומנטים נוספים ל-yt-dlp, מופרדים ברווחים, לניסויים) | CHAT_IN_SECRET (סוד משותף לצאט) | CHAT_SCRIPT_URL (כתובת ה-Web App של סקריפט הצאט, ראו chat-sync.gs) | CHAT_OLD=on (משאיר גם את כלי הצאט הישנים) | YOUTUBE_PLAY=on|off (השמעה והורדה מיוטיוב; כבוי כברירת מחדל, ונדלק לבד כש-YT_PROXY מוגדר) | PIPED=off מכבה את ההורדה דרך שרתי Piped ציבוריים | PIPED_INSTANCES (כתובות api של Piped, מופרדות ברווח; ברירת מחדל: הרשימה הרשמית) | YT_BLOCK_MIN (כמה דקות לא מנסים yt-dlp אחרי חסימת בוט, 30) | YT_DLP_AUTO=off מכבה הורדה אוטומטית של yt-dlp (ברירת מחדל: יורד לבד בעליית השרת)
 // ============================================================================================================
 
 const express = require('express');
@@ -2916,6 +2916,10 @@ function chatInboxData(s, args, stale) {
   const top = all.slice(0, 12);
   if (s) s.chatList = top.map(e => e.name);
   return { chats: top.map((e, i) => { const m = lastMsg(e); return { number: i + 1, untrusted_name: chatTitle(e), type: e.type, last_activity: m ? chatLocal(m.time) : '', untrusted_last_message: m ? (m.sender ? m.sender + ': ' : '') + String(m.text || (m.att ? '[קובץ מצורף]' : '')).slice(0, 80) : '' }; }), note };
+}
+// when the bridge is on, the older chat tools (gchat_*, chat_* of google-chat.js and google-extra.js) are not offered to the model: they need the Chat API, which a personal account may not have. CHAT_OLD=on keeps them.
+if (CHATIN_ON && String(process.env.CHAT_OLD || '').trim().toLowerCase() !== 'on') {
+  for (let i = PERSONAL_DECLS.length - 1; i >= 0; i--) if (/^g?chat_/.test(PERSONAL_DECLS[i].name)) PERSONAL_DECLS.splice(i, 1);
 }
 if (CHATIN_ON) {
   PERSONAL_DECLS.push(CHATIN_DECL);
