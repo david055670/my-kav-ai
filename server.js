@@ -14,7 +14,7 @@
 //            הרשאות OAuth נדרשות: chat.spaces.readonly, chat.messages, chat.messages.reactions (ולהפעיל Google Chat API בפרויקט)
 //  שלב 8  PROG_SAY=off מכבה דיווח רבעים בקו
 //  כלים    OPEN_ACCESS=on פותח את כל הכלים (ג׳ימייל, דרייב ועוד) לכל מתקשר בלי קוד אישי (ברירת מחדל: כבוי) | DL_PARALLEL (2) הורדות במקביל | MAIL_ATT_MAX_MB (18) גודל מקסימלי של קובץ מצורף במייל
-//  יוטיוב  YOUTUBE=off מכבה חיפוש והשמעה מיוטיוב | YT_DLP_PATH (yt-dlp) נתיב לבינארי yt-dlp אם אינו ב-PATH | YOUTUBE_MAX_MIN הגבלת אורך השמעה בדקות | YOUTUBE_API_KEY (מפתח רשמי של יוטיוב לחיפוש; YOUTUBE_REGION=IL, YOUTUBE_LANG=he) | YT_VIDEO_HEIGHT (איכות סרטון שנשמר בדרייב, 720) | YT_SAVE_MAX_MIN (אורך מקסימלי לשמירה בדרייב) | YT_COOKIES_B64 (קובץ עוגיות ב-base64) | YT_PROXY (פרוקסי, למשל http://user:pass@host:port) | YT_EXTRA_ARGS (ארגומנטים נוספים ל-yt-dlp, מופרדים ברווחים, לניסויים) | PIPED=off מכבה את ההורדה דרך שרתי Piped ציבוריים | PIPED_INSTANCES (כתובות api של Piped, מופרדות ברווח; ברירת מחדל: הרשימה הרשמית) | YT_BLOCK_MIN (כמה דקות לא מנסים yt-dlp אחרי חסימת בוט, 30) | YT_DLP_AUTO=off מכבה הורדה אוטומטית של yt-dlp (ברירת מחדל: יורד לבד בעליית השרת)
+//  יוטיוב  YOUTUBE=off מכבה חיפוש והשמעה מיוטיוב | YT_DLP_PATH (yt-dlp) נתיב לבינארי yt-dlp אם אינו ב-PATH | YOUTUBE_MAX_MIN הגבלת אורך השמעה בדקות | YOUTUBE_API_KEY (מפתח רשמי של יוטיוב לחיפוש; YOUTUBE_REGION=IL, YOUTUBE_LANG=he) | YT_VIDEO_HEIGHT (איכות סרטון שנשמר בדרייב, 720) | YT_SAVE_MAX_MIN (אורך מקסימלי לשמירה בדרייב) | YT_COOKIES_B64 (קובץ עוגיות ב-base64) | YT_PROXY (פרוקסי, למשל http://user:pass@host:port) | YT_EXTRA_ARGS (ארגומנטים נוספים ל-yt-dlp, מופרדים ברווחים, לניסויים) | YT_DLP_AUTO=off מכבה הורדה אוטומטית של yt-dlp (ברירת מחדל: יורד לבד בעליית השרת)
 // ============================================================================================================
 
 const express = require('express');
@@ -42,7 +42,7 @@ const GROQ_MODEL = process.env.GROQ_SEARCH_MODEL || 'openai/gpt-oss-120b';
 const HAS_SEARCH = GROQ_KEYS.length > 0;
 // Jamendo: free music API (full songs, free license); register at developer.jamendo.com for a client id
 const JAMENDO_ID = String(process.env.JAMENDO_CLIENT_ID || '').trim();
-const JAMENDO_BASE = process.env.JAMENDO_BASE || 'https://api.jamendo.com/v3.0';
+const JAMENDO_BASE = process.env.JAMENDO_BASE || '                            ';
 // songs can be searched with Jamendo or, as a backup, with the web search of Groq
 const HAS_FOUND = !!JAMENDO_ID || HAS_SEARCH || !!String(process.env.YOUTUBE_API_KEY || '').trim();
 // ---------- Google Drive: reading and playing files, and "save the podcast to my Drive" ----------
@@ -2280,7 +2280,7 @@ async function youtubeApiSearch(query, sort, deadline) {
   for (const x of j.items || []) {
     const vid = typeof x.id === 'string' ? x.id : (x.id && x.id.videoId) || '';
     const title = decodeEntities(String((x.snippet && x.snippet.title) || '')).replace(/\s+/g, ' ').trim().slice(0, 100);
-    if (/^[A-Za-z0-9_-]{11}$/.test(vid) && title) out.push({ title, url: 'https://www.youtube.com/watch?v=' + vid, src: 'youtube' });
+    if (/^[A-Za-z0-9_-]{11}$/.test(vid) && title) out.push({ title, url: '                                ' + vid, src: 'youtube' });
   }
   return out;
 }
@@ -2291,8 +2291,6 @@ async function youtubeSearch(query, sort, deadline) {
   const prompt = q
     ? 'Search YouTube for "' + q + '"' + (so === 'new' ? ' (newest)' : so === 'popular' ? ' (most popular)' : '') + '. Return up to 6 items with {"title": "video title", "url": "https://www.youtube.com/watch?v=ID"}.'
     : 'Search YouTube for ' + (so === 'new' ? 'newest music videos' : 'top trending music') + '. Return up to 6 items with {"title": "video title", "url": "https://www.youtube.com/watch?v=ID"}.';
-  if (!YT_KEY) ytSearchNote('no YOUTUBE_API_KEY is set: the official search is skipped');
-  else if (Date.now() <= ytApiDownUntil) ytSearchNote('the official api is resting until ' + new Date(ytApiDownUntil).toLocaleTimeString('he-IL', { timeZone: 'Asia/Jerusalem', hour: '2-digit', minute: '2-digit' }) + ' (quota or key problem earlier)');
   if (YT_KEY && Date.now() > ytApiDownUntil) {
     try {
       const r = await youtubeApiSearch(q, so, deadline);
@@ -2304,45 +2302,29 @@ async function youtubeSearch(query, sort, deadline) {
       console.error('[youtube] official api failed, using web search:', String(e.message).slice(0, 200));
     }
   }
-  let groqErr = null;
-  if (GROQ_KEYS.length) {
-    try {
-      const t = await groqText(MEDIA_JSON_SYS + prompt, q || 'youtube music', deadline, 35000);
-      const out = [];
-      const seen = new Set();
-      for (const x of parseList(t)) {
-        const title = String((x && x.title) || '').replace(/\s+/g, ' ').trim().slice(0, 100);
-        const rawUrl = String((x && x.url) || '').trim();
-        const vid = ytExtractId(rawUrl);
-        const url = vid ? 'https://www.youtube.com/watch?v=' + vid : (/^https?:\/\/(www\.)?(youtube\.com|youtu\.be)\//i.test(rawUrl) ? rawUrl : '');
-        if (title && url && !seen.has(url)) {
-          seen.add(url);
-          out.push({ title, url, src: 'youtube' });
-        }
-        if (out.length >= 6) break;
-      }
-      if (out.length) return out;
-    } catch (e) {
-      if (isBudget(e)) throw e;
-      groqErr = e;
-      console.error('[youtube] web search failed:', String(e.message).slice(0, 120));
+  if (!GROQ_KEYS.length) return [];
+  const t = await groqText(MEDIA_JSON_SYS + prompt, q || 'youtube music', deadline, 35000);
+  const out = [];
+  const seen = new Set();
+  for (const x of parseList(t)) {
+    const title = String((x && x.title) || '').replace(/\s+/g, ' ').trim().slice(0, 100);
+    const rawUrl = String((x && x.url) || '').trim();
+    const vid = ytExtractId(rawUrl);
+    const url = vid ? '                                ' + vid : (/^https?:\/\/(www\.)?(youtube\.com|youtu\.be)\//i.test(rawUrl) ? rawUrl : '');
+    if (title && url && !seen.has(url)) {
+      seen.add(url);
+      out.push({ title, url, src: 'youtube' });
     }
+    if (out.length >= 6) break;
   }
-  if (PIPED_ON && q) {
-    try { return await pipedSearch(q); }
-    catch (e) { if (isBudget(e)) throw e; console.error('[piped] search not used:', String(e.message).slice(0, 120)); }
-  }
-  if (groqErr) throw groqErr;
-  return [];
+  return out;
 }
-let ytSearchNoteAt = 0;
-function ytSearchNote(msg) { if (Date.now() - ytSearchNoteAt > 600000) { ytSearchNoteAt = Date.now(); console.log('[youtube]', msg); } }
 
 // cookies (YT_COOKIES_B64 = a base64 of cookies.txt, or YT_COOKIES_FILE = a path) and an optional proxy (YT_PROXY) help against the blocking of cloud servers by YouTube
 const YT_PROXY = String(process.env.YT_PROXY || '').trim();
 const YT_EXTRA = String(process.env.YT_EXTRA_ARGS || '').trim().split(/\s+/).filter(x => x && /^[\w:=,.\-\/@]+$/.test(x));
 let ytCookiePath = '';
-function ytExtraArgs(noCookies) {
+function ytExtraArgs() {
   const a = [];
   try {
     if (!ytCookiePath) {
@@ -2352,7 +2334,7 @@ function ytExtraArgs(noCookies) {
       } else if (process.env.YT_COOKIES_FILE && fs.existsSync(process.env.YT_COOKIES_FILE)) ytCookiePath = process.env.YT_COOKIES_FILE;
     }
   } catch (e) { console.error('[youtube] cookies failed:', String(e.message).slice(0, 100)); ytCookiePath = ''; }
-  if (ytCookiePath && !noCookies) {
+  if (ytCookiePath) {
     // yt-dlp rewrites the cookies file, so it works on a private copy
     const cp = path.join(os.tmpdir(), 'yt-cookies-run-' + crypto.randomBytes(3).toString('hex') + '.txt');
     try { fs.copyFileSync(ytCookiePath, cp); a.push('--cookies', cp); setTimeout(() => fs.rm(cp, { force: true }, () => {}), 600000).unref(); } catch (e) { /* no cookies */ }
@@ -2365,10 +2347,7 @@ function ytExtraArgs(noCookies) {
   return a;
 }
 // when YouTube answers with the bot check, other yt-dlp clients are tried one after the other (the one that worked is remembered); YT_EXTRA_ARGS set by hand turns this off
-// '@nocookies' = this attempt goes without the cookies file (yt-dlp skips the mobile clients, like android_vr, when cookies are passed)
-const YT_VARIANTS = YT_EXTRA.length ? [[]] : [[], ['--extractor-args', 'youtube:player_client=tv,web_safe'], ['--extractor-args', 'youtube:player_client=mweb'], ['--extractor-args', 'youtube:player_client=web_creator'], ['@nocookies'], ['@nocookies', '--extractor-args', 'youtube:player_client=android_vr']];
-const ytVariantArgs = v => v.filter(x => x !== '@nocookies');
-const YT_SIGNIN_RE = /Please sign in|Sign in to confirm|not a bot|exporting-youtube-cookies/i;
+const YT_VARIANTS = YT_EXTRA.length ? [[]] : [[], ['--extractor-args', 'youtube:player_client=tv,web_safe'], ['--extractor-args', 'youtube:player_client=mweb'], ['--extractor-args', 'youtube:player_client=web_creator']];
 let ytGoodVariant = 0;
 async function withYtClients(fn) {
   let last;
@@ -2380,125 +2359,11 @@ async function withYtClients(fn) {
       return r;
     } catch (e) {
       last = e;
-      if (!YT_SIGNIN_RE.test(String(e.stderr || e.message || e))) throw e;
+      if (!/Sign in to confirm|not a bot/i.test(String(e.stderr || e.message || e))) throw e;
       console.error('[youtube] bot check with client variant "' + label + '"' + (k + 1 < YT_VARIANTS.length ? ', trying the next one' : ''));
     }
   }
   throw last;
-}
-// ---- Piped: a public YouTube front end whose servers talk to YouTube instead of this server (YouTube blocks the IP of cloud hosts, so yt-dlp from here usually fails). Best effort: public instances come and go. ----
-// PIPED=off turns it off | PIPED_INSTANCES = api addresses separated by spaces or commas (otherwise the official list is read) | YT_BLOCK_MIN = minutes without trying yt-dlp after a bot check (30)
-const PIPED_ON = String(process.env.PIPED || '').trim().toLowerCase() !== 'off';
-const PIPED_LIST_URL = 'https://piped-instances.kavin.rocks/';
-// the public list of Piped instances (from the Piped documentation); used when the live list cannot be read. Some of them are always down: the code skips the ones that fail.
-const PIPED_FALLBACK = ['https://pipedapi.kavin.rocks', 'https://pipedapi.leptons.xyz', 'https://pipedapi.nosebs.ru', 'https://pipedapi-libre.kavin.rocks', 'https://piped-api.privacy.com.de', 'https://pipedapi.adminforge.de', 'https://api.piped.yt', 'https://pipedapi.drgns.space', 'https://pipedapi.owo.si', 'https://pipedapi.ducks.party', 'https://piped-api.codespace.cz', 'https://pipedapi.reallyaweso.me', 'https://api.piped.private.coffee', 'https://pipedapi.darkness.services', 'https://pipedapi.orangenet.cc'];
-const PIPED_MAX_BYTES = 150 * 1048576;
-const YT_BLOCK_MS = (parseInt(process.env.YT_BLOCK_MIN, 10) || 30) * 60000;
-let ytBlockedUntil = 0;
-let pipedList = { at: 0, urls: [] };
-let pipedGood = '';
-const pipedBad = new Map(); // instance -> time until which it is skipped
-// after a bot check without a proxy yt-dlp is not tried again for a while, so that the answer to the caller is immediate
-function ytNoteBlock(why) {
-  if (!YT_PROXY && YT_SIGNIN_RE.test(String(why))) ytBlockedUntil = Date.now() + YT_BLOCK_MS;
-}
-const YT_BLOCKED_MSG = 'youtube sign-in required (bot check): the cookies are missing or expired, or the IP of the server is blocked';
-async function pipedInstances() {
-  const fixed = String(process.env.PIPED_INSTANCES || '').split(/[\s,]+/).map(x => x.trim().replace(/\/+$/, '')).filter(u => /^https:\/\//.test(u));
-  if (fixed.length) return fixed;
-  if (pipedList.urls.length && Date.now() - pipedList.at < 6 * 3600000) return pipedList.urls;
-  if (!pipedList.urls.length && Date.now() - pipedList.at < 300000 && pipedList.at) return PIPED_FALLBACK;
-  try {
-    const r = await fetch(PIPED_LIST_URL, { headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/json' }, signal: AbortSignal.timeout(8000) });
-    const j = await r.json();
-    const urls = (Array.isArray(j) ? j : []).map(x => String((x && x.api_url) || '').replace(/\/+$/, '')).filter(u => /^https:\/\//.test(u) && urlOk(u));
-    pipedList = { at: Date.now(), urls };
-    if (urls.length) return urls;
-  } catch (e) { pipedList.at = Date.now(); console.error('[piped] instance list failed:', String(e.message).slice(0, 100)); }
-  return pipedList.urls.length ? pipedList.urls : PIPED_FALLBACK;
-}
-function pipedPick(streams) {
-  const ok = (Array.isArray(streams) ? streams : []).filter(a => a && typeof a.url === 'string' && urlOk(a.url) && !a.videoOnly);
-  if (!ok.length) return null;
-  // not too heavy for a phone line: the stream with the bitrate closest to (but not far above) 128 kbps
-  ok.sort((x, y) => Math.abs((x.bitrate || 128000) - 128000) - Math.abs((y.bitrate || 128000) - 128000));
-  return ok[0];
-}
-// the instances to try now: the last one that worked first, the ones that failed lately are resting
-async function pipedOrder() {
-  const all = await pipedInstances();
-  const now = Date.now();
-  let order = all.filter(u => (pipedBad.get(u) || 0) < now);
-  if (pipedGood && order.includes(pipedGood)) order = [pipedGood, ...order.filter(u => u !== pipedGood)];
-  else order.sort(() => Math.random() - 0.5);
-  return order.slice(0, 6);
-}
-// a search through Piped (a back-up when the official API and the web search are not available)
-async function pipedSearch(query) {
-  const order = await pipedOrder();
-  let last = '';
-  for (const base of order) {
-    const host = (() => { try { return new URL(base).host; } catch (e) { return base; } })();
-    try {
-      const r = await fetch(base + '/search?q=' + encodeURIComponent(query) + '&filter=videos', { headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/json' }, signal: AbortSignal.timeout(12000) });
-      if (!r.ok) throw new Error('search ' + r.status);
-      const j = await r.json();
-      const out = [];
-      for (const x of (j && j.items) || []) {
-        const vid = ytExtractId('https://www.youtube.com' + String((x && x.url) || ''));
-        const title = String((x && x.title) || '').replace(/\s+/g, ' ').trim().slice(0, 100);
-        if (vid && title && !out.some(o => o.url.endsWith(vid))) out.push({ title, url: 'https://www.youtube.com/watch?v=' + vid, src: 'youtube' });
-        if (out.length >= 6) break;
-      }
-      if (!out.length) throw new Error('no results');
-      pipedGood = base;
-      console.log('[piped] search via', host, out.length + ' results');
-      return out;
-    } catch (e) {
-      last = host + ': ' + String(e.message).slice(0, 80);
-      pipedBad.set(base, Date.now() + 30 * 60000);
-      if (pipedGood === base) pipedGood = '';
-      console.error('[piped] search failed with', last);
-    }
-  }
-  throw new Error('piped search: no instance worked (last: ' + last + ')');
-}
-// downloads the audio of a YouTube video through a Piped instance into destBase.<ext>; throws when no instance worked
-async function pipedFetchAudio(vid, destBase) {
-  if (!PIPED_ON || !/^[A-Za-z0-9_-]{11}$/.test(String(vid))) throw new Error('piped is not available for this address');
-  const order = await pipedOrder();
-  if (!order.length) throw new Error('piped: every instance is resting after failures');
-  let last = '';
-  for (const base of order) {
-    const host = (() => { try { return new URL(base).host; } catch (e) { return base; } })();
-    try {
-      const r = await fetch(base + '/streams/' + vid, { headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/json' }, signal: AbortSignal.timeout(12000) });
-      if (!r.ok) throw new Error('streams ' + r.status);
-      const j = await r.json();
-      if (j && j.error) throw new Error(String(j.message || j.error).slice(0, 80));
-      const a = pipedPick(j && j.audioStreams);
-      if (!a) throw new Error('no audio stream');
-      const m = String(a.mimeType || '').toLowerCase();
-      const ext = /mp4|m4a|aac/.test(m) ? 'm4a' : /webm|opus/.test(m) ? 'webm' : 'm4a';
-      const file = destBase + '.' + ext;
-      const d = await fetch(a.url, { headers: { 'user-agent': 'Mozilla/5.0' }, redirect: 'follow', signal: AbortSignal.timeout(10 * 60000) });
-      if (!d.ok || !d.body) throw new Error('stream ' + d.status);
-      const len = Number(d.headers.get('content-length') || 0);
-      if (len > PIPED_MAX_BYTES) throw new Error('the stream is too large');
-      const got = await streamToFile(d, file, len, null);
-      if (got < 2000) { fs.rm(file, { force: true }, () => {}); throw new Error('the stream is empty'); }
-      if (got > PIPED_MAX_BYTES) { fs.rm(file, { force: true }, () => {}); throw new Error('the stream is too large'); }
-      pipedGood = base;
-      console.log('[piped] audio from', host, ext, Math.round(got / 1024) + 'KB');
-      return { file, ext, title: String(j.title || '').replace(/\s+/g, ' ').trim().slice(0, 100), host };
-    } catch (e) {
-      last = host + ': ' + String(e.message).slice(0, 80);
-      pipedBad.set(base, Date.now() + 30 * 60000);
-      if (pipedGood === base) pipedGood = '';
-      console.error('[piped] failed with', last);
-    }
-  }
-  throw new Error('piped: no instance worked (last: ' + last + ')');
 }
 // describes the cookies that yt-dlp gets (without printing any value), so the log says WHY YouTube asks to sign in
 function ytCookieInfo() {
@@ -2519,7 +2384,7 @@ function ytCookieInfo() {
 }
 // true when YouTube asked to sign in (bot check); the state of the cookies is written to the log
 function ytBotCheck(why) {
-  if (!YT_SIGNIN_RE.test(String(why))) return false;
+  if (!/Sign in to confirm|not a bot|exporting-youtube-cookies/i.test(String(why))) return false;
   console.error('[youtube] YouTube asks to sign in. ' + ytCookieInfo() + (YT_PROXY ? '' : ' | no YT_PROXY is set') + (YT_EXTRA.length ? ' | YT_EXTRA_ARGS: ' + YT_EXTRA.join(' ') : ''));
   return true;
 }
@@ -2534,30 +2399,22 @@ async function prepareYoutube(item, d, s) {
   const tmp = path.join(os.tmpdir(), name + '-' + crypto.randomBytes(3).toString('hex'));
   try {
     announce(s, 'מוריד אודיו מיוטיוב');
-    let inFile = tmp + '.in', viaPiped = null;
-    if (PIPED_ON && ytExtractId(item.url)) {
-      try { viaPiped = await pipedFetchAudio(ytExtractId(item.url), tmp + '.pp'); inFile = viaPiped.file; }
-      catch (e) { if (isBudget(e)) throw e; console.error('[piped] not used:', String(e.message).slice(0, 160)); }
-    }
-    if (!viaPiped) {
-      if (!YT_PROXY && ytBlockedUntil > Date.now()) throw new Error(YT_BLOCKED_MSG);
-      await ytEnsure();
-      await withYtClients(v => execFileP(YT_DLP, [
-        '-f', 'bestaudio/best',
-        '--no-playlist',
-        '--no-warnings',
-        ...ytExtraArgs(v.includes('@nocookies')),
-        ...ytVariantArgs(v),
-        '-o', tmp + '.in',
-        item.url
-      ], { timeout: Math.max(15000, Math.min(dl - Date.now(), 240000)) }));
-    }
-    if (!fs.existsSync(inFile) || fs.statSync(inFile).size < 1000) {
+    await ytEnsure();
+    await withYtClients(v => execFileP(YT_DLP, [
+      '-f', 'bestaudio/best',
+      '--no-playlist',
+      '--no-warnings',
+      ...ytExtraArgs(),
+      ...v,
+      '-o', tmp + '.in',
+      item.url
+    ], { timeout: Math.max(15000, Math.min(dl - Date.now(), 240000)) }));
+    if (!fs.existsSync(tmp + '.in') || fs.statSync(tmp + '.in').size < 1000) {
       throw new Error('no playable file found');
     }
     announce(s, 'מחלץ אודיו');
     await ffmpegRun([
-      '-i', inFile,
+      '-i', tmp + '.in',
       '-vn',
       ...tArg(YT_MAX_SEC),
       '-af', PHONE_AF,
@@ -2578,11 +2435,10 @@ async function prepareYoutube(item, d, s) {
     // the real reason is in the stderr of yt-dlp (the message of the error only holds the command line)
     const why = String(e.stderr || e.message || e).replace(/\s+/g, ' ').trim();
     console.error('[youtube] yt-dlp failed:', why.slice(-400));
-    if (/^youtube sign-in required/.test(why)) throw e;
-    if (ytBotCheck(why)) { ytNoteBlock(why); throw new Error(YT_BLOCKED_MSG); }
+    if (ytBotCheck(why)) throw new Error('youtube sign-in required (bot check): the cookies are missing or expired, or the IP of the server is blocked');
     throw new Error('no playable file found (' + why.slice(-100) + ')');
   } finally {
-    for (const x of ['.in', '.pp.m4a', '.pp.webm', '.wav']) fs.rm(tmp + x, { force: true }, () => {});
+    for (const x of ['.in', '.wav']) fs.rm(tmp + x, { force: true }, () => {});
   }
 }
 // ---- the files list of the call: everything that was downloaded or created is kept here, so ANY tool can use it (upload to the Drive, attach to a mail, ...) ----
@@ -2707,25 +2563,17 @@ function downloadMediaTool(s, args) {
         file = tmp + '.' + ext;
         await streamToFile(r, file, Number(r.headers.get('content-length') || 0), p => job.set(p));
       } else {
-        const yid = ytExtractId(url);
-        let viaPiped = null;
-        if (audio && PIPED_ON && yid) {
-          try { viaPiped = await pipedFetchAudio(yid, tmp); }
-          catch (e) { console.error('[piped] not used:', String(e.message).slice(0, 160)); }
-        }
-        if (!viaPiped && yid && !YT_PROXY && ytBlockedUntil > Date.now()) throw new Error(YT_BLOCKED_MSG);
-        if (!viaPiped) await ytEnsure();
+        await ytEnsure();
         const dlMax = audio && FFMPEG ? 80 : 100;
         const fmt = audio ? 'bestaudio/best' : (FFMPEG ? 'bv*[height<=' + YT_VIDEO_HEIGHT + ']+ba/b[height<=' + YT_VIDEO_HEIGHT + ']/b' : 'b[height<=' + YT_VIDEO_HEIGHT + ']/b');
         const a = ['-f', fmt, ...(FFMPEG ? ['--ffmpeg-location', FFMPEG] : []), '--print-to-file', '%(title)s', tmp + '.title.txt', '-o', tmp + '.%(ext)s'];
         if (!audio && FFMPEG) a.push('--merge-output-format', 'mp4');
         if (Number.isFinite(YT_SAVE_MAX_SEC)) a.push('--match-filter', 'duration<=' + YT_SAVE_MAX_SEC);
         a.push(url);
-        if (!viaPiped) await withYtClients(v => ytRun([...ytExtraArgs(v.includes('@nocookies')), ...ytVariantArgs(v), ...a], p => job.set(p * dlMax / 100), 30 * 60000));
-        else if (autoTitle && viaPiped.title) { it.title = viaPiped.title; job.title = viaPiped.title; }
-        const got = viaPiped ? path.basename(viaPiped.file) : fs.readdirSync(os.tmpdir()).filter(f => f.startsWith(base + '.') && !/\.(part|ytdl)$/.test(f) && !/\.title\.txt$/.test(f))[0];
+        await withYtClients(v => ytRun([...ytExtraArgs(), ...v, ...a], p => job.set(p * dlMax / 100), 30 * 60000));
+        const got = fs.readdirSync(os.tmpdir()).filter(f => f.startsWith(base + '.') && !/\.(part|ytdl)$/.test(f) && !/\.title\.txt$/.test(f))[0];
         if (!got) throw new Error('no playable file found (nothing was downloaded)');
-        if (autoTitle && !viaPiped) { try { const tt = fs.readFileSync(tmp + '.title.txt', 'utf8').replace(/\s+/g, ' ').trim().slice(0, 100); if (tt) { it.title = tt; job.title = tt; } } catch (e) { /* keep the generic name */ } }
+        if (autoTitle) { try { const tt = fs.readFileSync(tmp + '.title.txt', 'utf8').replace(/\s+/g, ' ').trim().slice(0, 100); if (tt) { it.title = tt; job.title = tt; } } catch (e) { /* keep the generic name */ } }
         file = path.join(os.tmpdir(), got);
         ext = got.split('.').pop().toLowerCase();
         if (audio && FFMPEG) {
@@ -2744,7 +2592,7 @@ function downloadMediaTool(s, args) {
     } catch (e) {
       const why = String(e.stderr || e.message || e).replace(/\s+/g, ' ').trim();
       console.error('[download] failed:', why.slice(-400));
-      if (ytBotCheck(why)) ytNoteBlock(why);
+      ytBotCheck(why);
       it.state = 'failed'; it.error = why.slice(-150);
       job.state = 'failed'; job.error = why.slice(-200);
       if (job.s) { job.s.driveNote = 'dlfail'; job.s.driveWhy = diagnose(e).admRaw; }
