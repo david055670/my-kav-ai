@@ -2432,8 +2432,8 @@ const INFO_UA = { 'User-Agent': 'kav-ai/1.0 (phone voice assistant)', 'Accept': 
 const INFO_SAY = { podcast_find: 'מחפש פודקאסטים', jewish_calendar: 'בודק בלוח העברי', weather: 'בודק את מזג האוויר', news: 'מביא כותרות', news_read: 'קורא את הכתבה', sefaria_read: 'פותח את המקורות', wiki_summary: 'בודק בוויקיפדיה' };
 const INFO_NAMES = new Set(Object.keys(INFO_SAY));
 const NEWS_FEEDS = (() => {
-  // ynet, walla, kikar, srugim, maariv, kipa and walla_breaking are real RSS feeds (checked). Sport5 has no public RSS feed: its headlines come from a Google News RSS search limited to the site (not checked from here, see the log line [news] sport5 failed if it does not work)
-  const def = { ynet: 'https://www.ynet.co.il/Integration/StoryRss2.xml', walla: 'https://www.walla.co.il/rss/homepagetaste', kikar: 'https://www.kikar.co.il/feed', sport5: 'https://news.google.com/rss/search?q=site:sport5.co.il&hl=he&gl=IL&ceid=IL:he', walla_breaking: 'https://www.walla.co.il/rss/feed/news/breaking-news', srugim: 'https://www.srugim.co.il/feed', maariv: 'https://www.maariv.co.il/Rss/RssFeedsMivzakiChadashot', kipa: 'https://www.kipa.co.il/feed/' };
+  // ynet, walla, kikar, srugim, maariv, kipa and walla_breaking are real RSS feeds (checked). Sport5 has no public RSS feed: its headlines come from its public Google News sitemap (title, date and link of each article)
+  const def = { ynet: 'https://www.ynet.co.il/Integration/StoryRss2.xml', walla: 'https://www.walla.co.il/rss/homepagetaste', kikar: 'https://www.kikar.co.il/feed', sport5: 'https://www.sport5.co.il/sitemap/articles/news-sitemap.xml', walla_breaking: 'https://www.walla.co.il/rss/feed/news/breaking-news', srugim: 'https://www.srugim.co.il/feed', maariv: 'https://www.maariv.co.il/Rss/RssFeedsMivzakiChadashot', kipa: 'https://www.kipa.co.il/feed/' };
   const raw = String(process.env.NEWS_FEEDS || '').trim();
   if (!raw) return def;
   const o = {};
@@ -2526,6 +2526,19 @@ function rssItems(xml, limit) {
     if (/^\d+(:\d+){1,2}$/.test(dur)) sec = dur.split(':').reduce((a, x) => a * 60 + Number(x), 0); else if (/^\d+$/.test(dur)) sec = Number(dur);
     const fullRaw = tag('content:encoded');
     out.push({ title: cleanText(tag('title'), 140), desc: cleanText(tag('description') || fullRaw, 400), full: fullRaw ? cleanText(fullRaw, 20000) : '', link: cleanText(tag('link'), 200), url: enc ? decodeEntities(enc[1]) : '', date: new Date(cleanText(tag('pubDate'), 60)), sec });
+  }
+  return out;
+}
+// a Google News sitemap (urlset with news:title) read as a list of items
+function sitemapItems(xml, limit) {
+  const out = [];
+  const re = /<url>[\s\S]*?<\/url>/gi;
+  let m;
+  while ((m = re.exec(xml)) && out.length < limit) {
+    const b = m[0];
+    const tag = n => { const x = new RegExp('<' + n + '(?:\\s[^>]*)?>([\\s\\S]*?)</' + n + '>', 'i').exec(b); return x ? x[1] : ''; };
+    const title = cleanText(tag('news:title'), 140), link = cleanText(tag('loc'), 300);
+    if (title && link) out.push({ title, desc: cleanText(tag('news:keywords'), 120), link, url: '', full: '', date: new Date(cleanText(tag('news:publication_date') || tag('lastmod'), 40)), sec: 0 });
   }
   return out;
 }
@@ -2625,7 +2638,7 @@ async function newsTool(s, args, deadline) {
   const names = key ? [key] : (defNames.length ? defNames : Object.keys(NEWS_FEEDS).slice(0, 3));
   const topic = String(args.topic || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
   const parts = await Promise.all(names.map(async nm => {
-    try { return rssItems(await infoText(NEWS_FEEDS[nm], deadline, 600000), 40).map(i => ({ ...i, src: nm })); }
+    try { const xml = await infoText(NEWS_FEEDS[nm], deadline, 600000); return (/<urlset[\s>]/i.test(xml) ? sitemapItems(xml, 40) : rssItems(xml, 40)).map(i => ({ ...i, src: nm })); }
     catch (e) { if (isBudget(e)) throw e; console.error('[news] ' + nm + ' failed:', String(e.message).slice(0, 100)); return []; }
   }));
   let all = [].concat(...parts);
