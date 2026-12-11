@@ -39,6 +39,20 @@ const TTS_KEYS = keyList(process.env.GEMINI_TTS_KEYS);
 const GROQ_KEYS = keyList(process.env.GROQ_API_KEYS);
 const GROQ_BASE = process.env.GROQ_BASE || 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_MODEL = process.env.GROQ_SEARCH_MODEL || 'openai/gpt-oss-120b';
+// the limits of Groq are per model: when the main model runs out (429), the second one (own quota) is used. GROQ_SEARCH_MODEL_FALLBACK=none turns this off
+const GROQ_FB_RAW = String(process.env.GROQ_SEARCH_MODEL_FALLBACK || '').trim() || 'openai/gpt-oss-20b';
+const GROQ_FALLBACK = GROQ_FB_RAW === 'none' || GROQ_FB_RAW === GROQ_MODEL ? '' : GROQ_FB_RAW;
+const groqDown = new Map(); // model -> time until which it is skipped after a 429
+const GROQ_DOWN_MS = 10 * 60000;
+function groqModels() {
+  const all = GROQ_FALLBACK ? [GROQ_MODEL, GROQ_FALLBACK] : [GROQ_MODEL];
+  const up = all.filter(m => (groqDown.get(m) || 0) < Date.now());
+  return up.length ? up : [all[0]];
+}
+function groqLimited(m, why) {
+  groqDown.set(m, Date.now() + GROQ_DOWN_MS);
+  if (GROQ_FALLBACK) console.log('[groq] ' + m + ' is out of quota (429)' + (m === GROQ_MODEL ? ', using ' + GROQ_FALLBACK + ' for 10 minutes' : ', skipping it for 10 minutes'));
+}
 const HAS_SEARCH = GROQ_KEYS.length > 0;
 // Jamendo: free music API (full songs, free license); register at developer.jamendo.com for a client id
 const JAMENDO_ID = String(process.env.JAMENDO_CLIENT_ID || '').trim();
@@ -370,7 +384,7 @@ async function textGen(body, deadline) {
 
 // Groq: the gpt-oss models search the web on the server side and answer with what they found
 let grot = 0;
-async function groqSearch(query, site, deadline) {
+async function groqSearchM(model, query, site, deadline) {
   let last = 'groq search failed';
   let auto = false;
   for (let i = 0; i < GROQ_KEYS.length + 1; i++) {
@@ -381,7 +395,7 @@ async function groqSearch(query, site, deadline) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key },
         body: JSON.stringify({
-          model: GROQ_MODEL,
+          model,
           messages: [
             { role: 'system', content: 'Search the web and answer in at most 80 words, in plain text, with the facts only. No links and no citations.' },
             { role: 'user', content: site ? 'Look only at the website "' + site + '" (open it directly if you can). Request: ' + (query || 'the current main headlines') : query }
@@ -414,6 +428,24 @@ async function groqSearch(query, site, deadline) {
   return { error: 'search unavailable', detail: last };
 }
 
+async function groqSearch(query, site, deadline) {
+  let r;
+  for (const m of groqModels()) {
+    r = await groqSearchM(m, query, site, deadline);
+    if (!r.error) { if (m !== GROQ_MODEL) console.log('[groq] search answered by ' + m); return r; }
+    if (/groq 429/.test(String(r.detail))) { groqLimited(m); continue; }
+    return r;
+  }
+  return r;
+}
+async function groqText(system, user, deadline, ms) {
+  let err;
+  for (const m of groqModels()) {
+    try { const t = await groqTextM(m, system, user, deadline, ms); if (m !== GROQ_MODEL) console.log('[groq] text answered by ' + m); return t; }
+    catch (e) { if (isBudget(e)) throw e; err = e; if (/groq 429/.test(String(e.message))) { groqLimited(m); continue; } throw e; }
+  }
+  throw err;
+}
 async function webSearch(query, site, deadline) {
   query = String(query || '').trim().slice(0, 300);
   site = String(site || '').trim().slice(0, 100);
@@ -497,7 +529,7 @@ const FOUND_PLAY_DECL = {
   description: 'Play one of the results of the last search_media to the caller. Call ONLY when the user asked to play one of them.',
   parameters: { type: 'OBJECT', properties: { number: { type: 'INTEGER', description: 'The number of the result in the list' } }, required: ['number'] }
 };
-async function groqText(system, user, deadline, ms) {
+async function groqTextM(model, system, user, deadline, ms) {
   let last = 'groq failed';
   let auto = false;
   for (let i = 0; i < GROQ_KEYS.length + 1; i++) {
@@ -508,7 +540,7 @@ async function groqText(system, user, deadline, ms) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key },
         body: JSON.stringify({
-          model: GROQ_MODEL,
+          model,
           messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
           tools: [{ type: 'browser_search' }],
           tool_choice: auto ? 'auto' : 'required',
