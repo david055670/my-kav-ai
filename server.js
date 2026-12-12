@@ -2729,7 +2729,40 @@ async function weatherTool(s, args, deadline) {
   weatherCache.set(wk, { t: Date.now(), v: out });
   return out;
 }
+const MET_WORDS = [['thunder', 'סופת רעמים'], ['snow', 'שלג'], ['sleet', 'גשם ושלג'], ['heavyrain', 'גשם חזק'], ['lightrain', 'גשם קל'], ['rain', 'גשם'], ['fog', 'ערפל'], ['partlycloudy', 'מעונן חלקית'], ['cloudy', 'מעונן'], ['fair', 'בהיר ברובו'], ['clearsky', 'בהיר']];
+const metWord = c => { c = String(c || ''); const w = MET_WORDS.find(x => c.includes(x[0])); return w ? w[1] : ''; };
+async function weatherMet(place, days, deadline) { // second source when Open-Meteo refuses (shared address)
+  const j = await infoJson('https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=' + place.lat.toFixed(4) + '&lon=' + place.lon.toFixed(4), deadline);
+  const ts = (j.properties && j.properties.timeseries) || [];
+  if (!ts.length) throw new Error('info empty https://api.met.no');
+  const day = t => new Date(t).toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
+  const byDay = new Map();
+  for (const x of ts) {
+    const d = day(x.time), det = (x.data && x.data.instant && x.data.instant.details) || {};
+    if (!byDay.has(d)) byDay.set(d, { t: [], sym: [], rain: 0 });
+    const b = byDay.get(d);
+    if (typeof det.air_temperature === 'number') b.t.push(det.air_temperature);
+    const n1 = x.data.next_1_hours, n6 = x.data.next_6_hours;
+    const sym = (n1 && n1.summary && n1.summary.symbol_code) || (n6 && n6.summary && n6.summary.symbol_code);
+    const hr = Number(new Date(x.time).toLocaleString('en-GB', { hour: '2-digit', hour12: false, timeZone: 'Asia/Jerusalem' }));
+    if (sym && hr >= 9 && hr <= 18) b.sym.push(sym);
+    if (n1 && n1.details && typeof n1.details.precipitation_amount === 'number') b.rain += n1.details.precipitation_amount;
+  }
+  const first = ts[0].data.instant.details, n0 = ts[0].data.next_1_hours || ts[0].data.next_6_hours;
+  const wd = iso => new Date(iso + 'T12:00:00Z').toLocaleDateString('he-IL', { weekday: 'long', timeZone: 'UTC' });
+  const list = [...byDay.entries()].filter(e => e[1].t.length).slice(0, days);
+  return {
+    place: place.name,
+    now: { temperature: first.air_temperature, condition: metWord(n0 && n0.summary && n0.summary.symbol_code) || 'לא ידוע', wind_kmh: typeof first.wind_speed === 'number' ? Math.round(first.wind_speed * 3.6) : undefined },
+    forecast: list.map(([d, b]) => ({ day: wd(d), date: d, condition: metWord(b.sym[Math.floor(b.sym.length / 2)]) || '', max: Math.round(Math.max(...b.t)), min: Math.round(Math.min(...b.t)), rain_mm: b.rain ? Math.round(b.rain * 10) / 10 : 0 })),
+    note: 'מקור גיבוי'
+  };
+}
 async function weatherFetch(place, days, deadline) {
+  try { return await weatherOpenMeteo(place, days, deadline); }
+  catch (e) { if (isBudget(e)) throw e; console.error('[weather] open-meteo failed, trying met.no:', String(e.message).slice(0, 80)); return await weatherMet(place, days, deadline); }
+}
+async function weatherOpenMeteo(place, days, deadline) {
   const j = await infoJson('https://api.open-meteo.com/v1/forecast?latitude=' + place.lat + '&longitude=' + place.lon + '&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=' + days, deadline);
   const c = j.current || {}, d = j.daily || {};
   const wd = iso => new Date(iso + 'T12:00:00Z').toLocaleDateString('he-IL', { weekday: 'long', timeZone: 'UTC' });
