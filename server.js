@@ -2640,7 +2640,40 @@ async function geocodeCity(name, deadline) {
   if (res) { if (geoCache.size > 300) geoCache.clear(); geoCache.set(ck, res); }
   return res;
 }
+const IL_CITIES = {
+  'ירושלים': [31.7683, 35.2137], 'תל אביב': [32.0853, 34.7818], 'תל אביב יפו': [32.0853, 34.7818], 'חיפה': [32.794, 34.9896], 'באר שבע': [31.253, 34.7915],
+  'מודיעין עילית': [31.9328, 35.0434], 'מודיעין': [31.8969, 35.0104], 'מודיעין מכבים רעות': [31.8969, 35.0104], 'ביתר עילית': [31.6958, 35.1167], 'בית שמש': [31.7306, 34.9886],
+  'בני ברק': [32.0839, 34.8339], 'פתח תקווה': [32.0841, 34.8878], 'רמת גן': [32.0684, 34.8248], 'גבעתיים': [32.0714, 34.8109], 'בת ים': [32.0236, 34.7503], 'חולון': [32.0158, 34.7874],
+  'ראשון לציון': [31.973, 34.7925], 'רחובות': [31.8928, 34.8113], 'אשדוד': [31.8044, 34.6553], 'אשקלון': [31.6688, 34.5743], 'נתניה': [32.3215, 34.8532], 'הרצליה': [32.1663, 34.8436],
+  'כפר סבא': [32.1782, 34.9076], 'רעננה': [32.1848, 34.8713], 'הוד השרון': [32.1506, 34.8886], 'רמת השרון': [32.1461, 34.8394], 'לוד': [31.9467, 34.8903], 'רמלה': [31.9279, 34.8625],
+  'אלעד': [32.0522, 34.9508], 'אלעד העיר': [32.0522, 34.9508], 'ראש העין': [32.0956, 34.9566], 'שוהם': [31.9996, 34.9469], 'קריית אונו': [32.0635, 34.8556], 'אור יהודה': [32.0292, 34.8553],
+  'טבריה': [32.7959, 35.5312], 'צפת': [32.9646, 35.496], 'נצרת': [32.7021, 35.2978], 'עכו': [32.9281, 35.0818], 'נהריה': [33.0036, 35.0948], 'קריית שמונה': [33.2075, 35.5696],
+  'כרמיאל': [32.9191, 35.2925], 'עפולה': [32.6078, 35.2897], 'בית שאן': [32.4999, 35.4979], 'אילת': [29.5577, 34.9519], 'דימונה': [31.0686, 35.0332], 'ערד': [31.2589, 35.2128],
+  'נתיבות': [31.4208, 34.5889], 'שדרות': [31.5254, 34.5961], 'אופקים': [31.3141, 34.6204], 'קריית גת': [31.61, 34.7642], 'יבנה': [31.8776, 34.7399], 'גן יבנה': [31.7882, 34.7066],
+  'קריית מלאכי': [31.7299, 34.7458], 'מעלה אדומים': [31.7772, 35.2985], 'אריאל': [32.1056, 35.1692], 'בית שמש': [31.7306, 34.9886], 'טבריה עילית': [32.7959, 35.5312],
+  'קריית ים': [32.8486, 35.0693], 'קריית ביאליק': [32.8372, 35.0802], 'קריית מוצקין': [32.8344, 35.0753], 'קריית אתא': [32.8112, 35.1065], 'נס ציונה': [31.9293, 34.7987],
+  'זכרון יעקב': [32.5722, 34.9528], 'חדרה': [32.434, 34.9196], 'פרדס חנה': [32.4757, 34.9715], 'טירת כרמל': [32.7603, 34.9715], 'עתלית': [32.6892, 34.9422],
+  'בית אל': [31.9361, 35.2236], 'אפרת': [31.6522, 35.1553], 'קרית ארבע': [31.5333, 35.1167], 'קריית ארבע': [31.5333, 35.1167], 'חברון': [31.5326, 35.0998], 'מצפה רמון': [30.6103, 34.8011]
+};
+const cityKey = t => String(t || '').toLowerCase().replace(/["'`׳״\-–.,()]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^(העיר|ב|ל)\s+/, '');
+const IL_KEYS = new Map(Object.keys(IL_CITIES).map(k => [cityKey(k), k]));
 async function geocodeCityRaw(name, deadline) {
+  const kk = cityKey(name || INFO_HOME);
+  const hit = IL_KEYS.get(kk) || IL_KEYS.get(kk.replace(/^ה/, ''));
+  if (hit) { const c = IL_CITIES[hit]; return { name: hit, lat: c[0], lon: c[1], tz: 'Asia/Jerusalem', country: 'ישראל' }; }
+  const r = await geocodeCityNet(name, deadline);
+  if (r) return r;
+  try { // second source: Nominatim (OpenStreetMap)
+    const wait = lastNominatim + 1100 - Date.now();
+    if (wait > 0) await new Promise(ok => setTimeout(ok, wait));
+    lastNominatim = Date.now();
+    const j = await infoJson('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=il&accept-language=he&q=' + encodeURIComponent(String(name || INFO_HOME).trim().slice(0, 80)), deadline);
+    const x = Array.isArray(j) ? j[0] : null;
+    if (x && isFinite(Number(x.lat)) && isFinite(Number(x.lon))) return { name: cleanText(x.display_name, 90).split(',')[0], lat: Number(x.lat), lon: Number(x.lon), tz: 'Asia/Jerusalem', country: 'ישראל' };
+  } catch (e) { if (isBudget(e)) throw e; console.error('[geo] nominatim failed:', String(e.message).slice(0, 80)); }
+  return null;
+}
+async function geocodeCityNet(name, deadline) {
   const q = encodeURIComponent(String(name || INFO_HOME).trim().slice(0, 80));
   let j = await infoJson('https://geocoding-api.open-meteo.com/v1/search?count=1&language=he&countryCode=IL&name=' + q, deadline);
   if (!(j.results || []).length) j = await infoJson('https://geocoding-api.open-meteo.com/v1/search?count=1&language=he&name=' + q, deadline);
