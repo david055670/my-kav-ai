@@ -3368,7 +3368,7 @@ async function pipedSearch(query) {
   throw new Error('piped search: no instance worked (last: ' + last + ')');
 }
 // downloads the audio of a YouTube video through a Piped instance into destBase.<ext>; throws when no instance worked
-async function pipedOnlyFetch(vid, destBase) {
+async function pipedFetchAudio(vid, destBase) {
   if (!PIPED_ON || !/^[A-Za-z0-9_-]{11}$/.test(String(vid))) throw new Error('piped is not available for this address');
   const order = await pipedOrder();
   if (!order.length) throw new Error('piped: every instance is resting after failures');
@@ -3403,58 +3403,6 @@ async function pipedOnlyFetch(vid, destBase) {
     }
   }
   throw new Error('piped: no instance worked (last: ' + last + ')');
-}
-// ---- Invidious: another public YouTube front end (INVIDIOUS=off turns it off | INVIDIOUS_INSTANCES = addresses separated by spaces or commas). Best effort, tried after Piped. ----
-const INVIDIOUS_ON = String(process.env.INVIDIOUS || '').trim().toLowerCase() !== 'off';
-const INVIDIOUS_LIST = String(process.env.INVIDIOUS_INSTANCES || '').split(/[\s,]+/).map(x => x.trim().replace(/\/+$/, '')).filter(u => /^https:\/\//.test(u));
-const INVIDIOUS_FALLBACK = ['https://inv.nadeko.net', 'https://invidious.nerdvpn.de', 'https://invidious.f5.si', 'https://iv.datura.network', 'https://invidious.perennialte.ch', 'https://yt.artemislena.eu'];
-const invBad = new Map();
-let invGood = '';
-async function invidiousFetchAudio(vid, destBase) {
-  if (!INVIDIOUS_ON || !/^[A-Za-z0-9_-]{11}$/.test(String(vid))) throw new Error('invidious is not available');
-  const pool = INVIDIOUS_LIST.length ? INVIDIOUS_LIST : INVIDIOUS_FALLBACK;
-  let order = pool.filter(u => (invBad.get(u) || 0) < Date.now());
-  if (invGood && order.includes(invGood)) order = [invGood, ...order.filter(u => u !== invGood)]; else order.sort(() => Math.random() - 0.5);
-  let last = '';
-  for (const base of order.slice(0, 4)) {
-    const host = (() => { try { return new URL(base).host; } catch (e) { return base; } })();
-    try {
-      const r = await fetch(base + '/api/v1/videos/' + vid + '?local=true', { headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/json' }, signal: AbortSignal.timeout(9000) });
-      if (!r.ok) throw new Error('api ' + r.status);
-      const j = await r.json();
-      const audios = (Array.isArray(j && j.adaptiveFormats) ? j.adaptiveFormats : []).filter(f => f && typeof f.url === 'string' && /^audio\//i.test(String(f.type || '')));
-      if (!audios.length) throw new Error('no audio formats');
-      audios.sort((x, y) => Math.abs((Number(x.bitrate) || 128000) - 128000) - Math.abs((Number(y.bitrate) || 128000) - 128000));
-      const pick = audios[0];
-      const streamUrl = pick.url.startsWith('/') ? base + pick.url : pick.url;
-      if (!urlOk(streamUrl)) throw new Error('bad stream address');
-      const ext = /webm|opus/i.test(String(pick.type || '')) ? 'webm' : 'm4a';
-      const file = destBase + '.' + ext;
-      const d = await fetch(streamUrl, { headers: { 'user-agent': 'Mozilla/5.0' }, redirect: 'follow', signal: AbortSignal.timeout(10 * 60000) });
-      if (!d.ok || !d.body) throw new Error('stream ' + d.status);
-      const len = Number(d.headers.get('content-length') || 0);
-      if (len > PIPED_MAX_BYTES) throw new Error('the stream is too large');
-      const got = await streamToFile(d, file, len, null);
-      if (got < 2000) { fs.rm(file, { force: true }, () => {}); throw new Error('the stream is empty'); }
-      if (got > PIPED_MAX_BYTES) { fs.rm(file, { force: true }, () => {}); throw new Error('the stream is too large'); }
-      invGood = base;
-      console.log('[invidious] audio from', host, ext, Math.round(got / 1024) + 'KB');
-      return { file, ext, title: String(j.title || '').replace(/\s+/g, ' ').trim().slice(0, 100), host };
-    } catch (e) {
-      last = host + ': ' + String(e.message).slice(0, 80);
-      invBad.set(base, Date.now() + 20 * 60000);
-      if (invGood === base) invGood = '';
-      console.error('[invidious] failed with', last);
-    }
-  }
-  throw new Error('invidious: no instance worked (last: ' + last + ')');
-}
-// Piped first, then Invidious; throws when neither worked
-async function pipedFetchAudio(vid, destBase) {
-  let e1 = '';
-  try { return await pipedOnlyFetch(vid, destBase); } catch (e) { if (isBudget(e)) throw e; e1 = String(e.message).slice(0, 120); }
-  if (INVIDIOUS_ON) { try { return await invidiousFetchAudio(vid, destBase); } catch (e) { if (isBudget(e)) throw e; e1 += ' | ' + String(e.message).slice(0, 120); } }
-  throw new Error(e1);
 }
 // describes the cookies that yt-dlp gets (without printing any value), so the log says WHY YouTube asks to sign in
 function ytCookieInfo() {
