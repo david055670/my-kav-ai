@@ -64,7 +64,9 @@ const YT_ON = String(process.env.YOUTUBE || '').trim().toLowerCase() !== 'off';
 // playing and downloading from YouTube needs an IP that YouTube does not block (cloud hosts are blocked): off by default, on when YT_PROXY is set or YOUTUBE_PLAY=on. Information through the official API (youtube_info) does not need it.
 const WARP_RAW = String(process.env.WARP_CONF_B64 ? Buffer.from(String(process.env.WARP_CONF_B64).replace(/\s+/g, ''), 'base64').toString('utf8') : (process.env.WARP_CONF || '')).replace(/\r/g, '');
 const WARP_ON = YT_ON && process.platform === 'linux' && /PrivateKey\s*=/.test(WARP_RAW) && String(process.env.WARP || '').trim().toLowerCase() === 'on';
-const YT_PLAY_ON = YT_ON && (String(process.env.YOUTUBE_PLAY || '').trim().toLowerCase() === 'on' || (String(process.env.YOUTUBE_PLAY || '').trim().toLowerCase() !== 'off' && (!!String(process.env.YT_PROXY || '').trim() || WARP_ON)));
+const HOME_KEY = String(process.env.HOME_WORKER_KEY || '').trim();
+const HOME_ON = HOME_KEY.length >= 16;
+const YT_PLAY_ON = YT_ON && (HOME_ON || String(process.env.YOUTUBE_PLAY || '').trim().toLowerCase() === 'on' || (String(process.env.YOUTUBE_PLAY || '').trim().toLowerCase() !== 'off' && (!!String(process.env.YT_PROXY || '').trim() || WARP_ON)));
 const HAS_YTINFO = YT_ON && !!String(process.env.YOUTUBE_API_KEY || '').trim();
 // information tools without keys (podcasts, Jewish calendar, weather, news, Sefaria, Wikipedia): INFO_TOOLS=off turns them off
 const INFO_ON = String(process.env.INFO_TOOLS || '').trim().toLowerCase() !== 'off';
@@ -2121,6 +2123,7 @@ function softPre(s) {
   const fresh = q.filter(x => sayOnce('soft:' + x.key));
   return fresh.length ? 't-' + sp(fresh.map(x => x.text).join('. ')) + '.' : '';
 }
+PROBLEM_RULES.unshift([/home computer/i, 'המחשב בבית לא עונה', () => 'המחשב בבית לא מחובר או לא עונה כרגע, אז אי אפשר להשמיע מיוטיוב']);
 PROBLEM_RULES.unshift([/youtube sign-in required|Sign in to confirm|not a bot|exporting-youtube-cookies/i, 'יוטיוב חסם את ההורדה', () => 'יוטיוב דורש התחברות. צריך לרענן את העוגיות או להגדיר פרוקסי']);
 PROBLEM_RULES.unshift(
   [/(gmail|drive|sheet)[ \w]* (403|429)[\s\S]*(rateLimit|userRateLimit|quota)/i, 'גוגל עמוסה כרגע נסו שוב', () => 'מכסת הבקשות של גוגל נגמרה זמנית. צריך לחכות כמה דקות'],
@@ -3368,7 +3371,7 @@ async function pipedSearch(query) {
   throw new Error('piped search: no instance worked (last: ' + last + ')');
 }
 // downloads the audio of a YouTube video through a Piped instance into destBase.<ext>; throws when no instance worked
-async function pipedFetchAudio(vid, destBase) {
+async function pipedOnlyFetch(vid, destBase) {
   if (!PIPED_ON || !/^[A-Za-z0-9_-]{11}$/.test(String(vid))) throw new Error('piped is not available for this address');
   const order = await pipedOrder();
   if (!order.length) throw new Error('piped: every instance is resting after failures');
@@ -3403,6 +3406,121 @@ async function pipedFetchAudio(vid, destBase) {
     }
   }
   throw new Error('piped: no instance worked (last: ' + last + ')');
+}
+// ---- Invidious: another public YouTube front end (INVIDIOUS=off turns it off | INVIDIOUS_INSTANCES = addresses separated by spaces or commas). Best effort, tried after Piped. ----
+const INVIDIOUS_ON = String(process.env.INVIDIOUS || '').trim().toLowerCase() !== 'off';
+const INVIDIOUS_LIST = String(process.env.INVIDIOUS_INSTANCES || '').split(/[\s,]+/).map(x => x.trim().replace(/\/+$/, '')).filter(u => /^https:\/\//.test(u));
+const INVIDIOUS_FALLBACK = ['https://inv.nadeko.net', 'https://invidious.nerdvpn.de', 'https://invidious.f5.si', 'https://iv.datura.network', 'https://invidious.perennialte.ch', 'https://yt.artemislena.eu'];
+const invBad = new Map();
+let invGood = '';
+async function invidiousFetchAudio(vid, destBase) {
+  if (!INVIDIOUS_ON || !/^[A-Za-z0-9_-]{11}$/.test(String(vid))) throw new Error('invidious is not available');
+  const pool = INVIDIOUS_LIST.length ? INVIDIOUS_LIST : INVIDIOUS_FALLBACK;
+  let order = pool.filter(u => (invBad.get(u) || 0) < Date.now());
+  if (invGood && order.includes(invGood)) order = [invGood, ...order.filter(u => u !== invGood)]; else order.sort(() => Math.random() - 0.5);
+  let last = '';
+  for (const base of order.slice(0, 4)) {
+    const host = (() => { try { return new URL(base).host; } catch (e) { return base; } })();
+    try {
+      const r = await fetch(base + '/api/v1/videos/' + vid + '?local=true', { headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/json' }, signal: AbortSignal.timeout(9000) });
+      if (!r.ok) throw new Error('api ' + r.status);
+      const j = await r.json();
+      const audios = (Array.isArray(j && j.adaptiveFormats) ? j.adaptiveFormats : []).filter(f => f && typeof f.url === 'string' && /^audio\//i.test(String(f.type || '')));
+      if (!audios.length) throw new Error('no audio formats');
+      audios.sort((x, y) => Math.abs((Number(x.bitrate) || 128000) - 128000) - Math.abs((Number(y.bitrate) || 128000) - 128000));
+      const pick = audios[0];
+      const streamUrl = pick.url.startsWith('/') ? base + pick.url : pick.url;
+      if (!urlOk(streamUrl)) throw new Error('bad stream address');
+      const ext = /webm|opus/i.test(String(pick.type || '')) ? 'webm' : 'm4a';
+      const file = destBase + '.' + ext;
+      const d = await fetch(streamUrl, { headers: { 'user-agent': 'Mozilla/5.0' }, redirect: 'follow', signal: AbortSignal.timeout(10 * 60000) });
+      if (!d.ok || !d.body) throw new Error('stream ' + d.status);
+      const len = Number(d.headers.get('content-length') || 0);
+      if (len > PIPED_MAX_BYTES) throw new Error('the stream is too large');
+      const got = await streamToFile(d, file, len, null);
+      if (got < 2000) { fs.rm(file, { force: true }, () => {}); throw new Error('the stream is empty'); }
+      if (got > PIPED_MAX_BYTES) { fs.rm(file, { force: true }, () => {}); throw new Error('the stream is too large'); }
+      invGood = base;
+      console.log('[invidious] audio from', host, ext, Math.round(got / 1024) + 'KB');
+      return { file, ext, title: String(j.title || '').replace(/\s+/g, ' ').trim().slice(0, 100), host };
+    } catch (e) {
+      last = host + ': ' + String(e.message).slice(0, 80);
+      invBad.set(base, Date.now() + 20 * 60000);
+      if (invGood === base) invGood = '';
+      console.error('[invidious] failed with', last);
+    }
+  }
+  throw new Error('invidious: no instance worked (last: ' + last + ')');
+}
+// Piped first, then Invidious; throws when neither worked
+async function pipedFetchAudio(vid, destBase) {
+  if (HOME_ON) return await homeFetchAudio(vid, destBase); // the other front ends and the server itself are blocked by YouTube
+  let e1 = '';
+  try { return await pipedOnlyFetch(vid, destBase); } catch (e) { if (isBudget(e)) throw e; e1 = String(e.message).slice(0, 120); }
+  if (INVIDIOUS_ON) { try { return await invidiousFetchAudio(vid, destBase); } catch (e) { if (isBudget(e)) throw e; e1 += ' | ' + String(e.message).slice(0, 120); } }
+  throw new Error(e1);
+}
+// ---- home computer: a small program on the computer of the owner (home internet address, which YouTube does not block) asks this server for work, downloads the audio and sends it back. HOME_WORKER_KEY (16 characters or more) turns it on. ----
+const homeJobs = new Map();
+const homeWaiters = [];
+let homeSeen = 0;
+const homeAuth = (req, res) => {
+  if (!HOME_ON) { res.status(404).type('text/plain').send('off'); return false; }
+  if (!safeEq(req.get('x-key') || '', HOME_KEY)) { res.status(403).type('text/plain').send('forbidden'); return false; }
+  homeSeen = Date.now();
+  return true;
+};
+function homeNext() {
+  for (const j of homeJobs.values()) if (!j.taken) { j.taken = true; return j; }
+  return null;
+}
+function homeWake() {
+  while (homeWaiters.length) {
+    const j = homeNext();
+    if (!j) return;
+    const w = homeWaiters.shift();
+    clearTimeout(w.timer);
+    w.res.json({ id: j.id, vid: j.vid });
+  }
+}
+app.get('/hw/poll', (req, res) => {
+  if (!homeAuth(req, res)) return;
+  const j = homeNext();
+  if (j) return res.json({ id: j.id, vid: j.vid });
+  const w = { res, timer: setTimeout(() => { const i = homeWaiters.indexOf(w); if (i >= 0) homeWaiters.splice(i, 1); res.status(204).end(); }, 20000) };
+  homeWaiters.push(w);
+  req.on('close', () => { clearTimeout(w.timer); const i = homeWaiters.indexOf(w); if (i >= 0) homeWaiters.splice(i, 1); });
+});
+app.post('/hw/upload', express.raw({ type: () => true, limit: PIPED_MAX_BYTES }), (req, res) => {
+  if (!homeAuth(req, res)) return;
+  const j = homeJobs.get(String(req.query.id || ''));
+  const ext = String(req.query.ext || '').toLowerCase();
+  if (!j || !/^(m4a|webm|mp4|opus|ogg|mp3|aac)$/.test(ext)) return res.status(400).type('text/plain').send('bad');
+  const buf = req.body;
+  if (!Buffer.isBuffer(buf) || buf.length < 2000) { j.reject(new Error('the file from the home computer is empty')); return res.status(400).type('text/plain').send('empty'); }
+  const file = j.destBase + '.' + ext;
+  try { fs.writeFileSync(file, buf); } catch (e) { j.reject(e); return res.status(500).type('text/plain').send('write'); }
+  j.resolve({ file, ext, title: String(req.query.title || '').replace(/\s+/g, ' ').trim().slice(0, 100), host: 'home' });
+  res.type('text/plain').send('ok');
+});
+app.post('/hw/fail', (req, res) => {
+  if (!homeAuth(req, res)) return;
+  const j = homeJobs.get(String(req.query.id || ''));
+  if (j) j.reject(new Error('home computer: ' + String(req.query.msg || 'failed').slice(0, 120)));
+  res.type('text/plain').send('ok');
+});
+async function homeFetchAudio(vid, destBase) {
+  if (!HOME_ON || !/^[A-Za-z0-9_-]{11}$/.test(String(vid))) throw new Error('home computer is not available');
+  if (Date.now() - homeSeen > 45000) throw new Error('home computer is offline: the program on the computer is not running');
+  const id = crypto.randomBytes(6).toString('hex');
+  let timer;
+  try {
+    return await new Promise((resolve, reject) => {
+      homeJobs.set(id, { id, vid, destBase, taken: false, resolve, reject });
+      timer = setTimeout(() => reject(new Error('home computer: no answer in time')), 100000);
+      homeWake();
+    });
+  } finally { clearTimeout(timer); homeJobs.delete(id); }
 }
 // describes the cookies that yt-dlp gets (without printing any value), so the log says WHY YouTube asks to sign in
 function ytCookieInfo() {
@@ -3440,9 +3558,9 @@ async function prepareYoutube(item, d, s) {
     announce(s, 'מוריד אודיו מיוטיוב');
     console.log('[youtube] downloading audio: piped ' + (PIPED_ON ? 'on' : 'off') + ', proxy ' + (YT_PROXY ? 'on' : 'off') + (!YT_PROXY && ytBlockedUntil > Date.now() ? ', blocked after an earlier bot check (until ' + new Date(ytBlockedUntil).toLocaleTimeString('he-IL', { timeZone: 'Asia/Jerusalem' }) + ')' : ''));
     let inFile = tmp + '.in', viaPiped = null;
-    if (PIPED_ON && !YT_PROXY && ytExtractId(item.url)) {
+    if ((PIPED_ON || HOME_ON) && !YT_PROXY && ytExtractId(item.url)) {
       try { viaPiped = await pipedFetchAudio(ytExtractId(item.url), tmp + '.pp'); inFile = viaPiped.file; }
-      catch (e) { if (isBudget(e)) throw e; console.error('[piped] not used:', String(e.message).slice(0, 160)); }
+      catch (e) { if (isBudget(e) || HOME_ON) throw e; console.error('[piped] not used:', String(e.message).slice(0, 160)); }
     }
     if (!viaPiped) {
       if (!YT_PROXY && ytBlockedUntil > Date.now()) throw new Error(YT_BLOCKED_MSG);
@@ -3776,9 +3894,9 @@ function downloadMediaTool(s, args) {
       } else {
         const yid = ytExtractId(url);
         let viaPiped = null;
-        if (audio && PIPED_ON && !YT_PROXY && yid) {
+        if (audio && (PIPED_ON || HOME_ON) && !YT_PROXY && yid) {
           try { viaPiped = await pipedFetchAudio(yid, tmp); }
-          catch (e) { console.error('[piped] not used:', String(e.message).slice(0, 160)); }
+          catch (e) { if (HOME_ON) throw e; console.error('[piped] not used:', String(e.message).slice(0, 160)); }
         }
         if (!viaPiped && yid && !YT_PROXY && ytBlockedUntil > Date.now()) throw new Error(YT_BLOCKED_MSG);
         if (!viaPiped) await ytEnsure();
